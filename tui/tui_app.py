@@ -10,7 +10,7 @@ from textual.app import App
 from textual.widgets import Input
 
 from tui.tui_layout import ChatLayout
-from helpers.llm_backend import LLMBackend
+from helpers.llm_local_backend import LocalLLMBackend
 from constants import (
     LOADING_CONTAINER_ID,
     LOADING_TEXT_ID,
@@ -25,7 +25,7 @@ from constants import (
 
 
 class ChatTUI(ChatLayout, App):
-    def __init__(self, backend: LLMBackend):
+    def __init__(self, backend: LocalLLMBackend):
         super().__init__()
         self.backend = backend
 

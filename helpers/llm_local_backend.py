@@ -23,7 +23,7 @@ from constants import (
 )
 
 
-class LLMBackend:
+class LocalLLMBackend:
     """Interface for an LLM backend. Currently implemented with llama-cpp-python."""
 
     def __init__(

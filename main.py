@@ -1,7 +1,7 @@
 # main.py
 import argparse
 from pathlib import Path
-from helpers.llm_backend import LLMBackend
+from helpers.llm_local_backend import LocalLLMBackend
 from tui.tui_app import ChatTUI
 from constants import (
     CLI_CTX_SIZE_HELP,
@@ -52,7 +52,7 @@ def main():
         return
     print(MODEL_LOADED_CLI_MSG.format(path=model_path))
     # Instantiate the backend with the desired settings
-    backend = LLMBackend(
+    backend = LocalLLMBackend(
         model_path=str(model_path),
         n_ctx=args.ctx_size,
         n_gpu_layers=args.gpu_layers,
