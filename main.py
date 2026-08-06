@@ -1,45 +1,56 @@
 # main.py
 import argparse
 from pathlib import Path
-from system.llm_backend import LLMBackend
+from helpers.llm_backend import LLMBackend
 from tui.tui_app import ChatTUI
+from constants import (
+    CLI_CTX_SIZE_HELP,
+    CLI_DESCRIPTION,
+    CLI_GPU_LAYERS_HELP,
+    CLI_MODEL_HELP,
+    CLI_THREADS_HELP,
+    DEFAULT_N_CTX,
+    DEFAULT_N_GPU_LAYERS,
+    DEFAULT_N_THREADS,
+    MODEL_FILE_NOT_FOUND_MSG,
+    MODEL_LOADED_CLI_MSG,
+)
+
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Offline LLM TUI with optional iGPU acceleration."
-    )
+    parser = argparse.ArgumentParser(description=CLI_DESCRIPTION)
     parser.add_argument(
         "--model",
         type=str,
         required=True,
-        help="Path to the GGUF model file.",
+        help=CLI_MODEL_HELP,
     )
     parser.add_argument(
         "--gpu-layers",
         type=int,
-        default=-1,
-        help="Number of layers to offload to GPU. -1 = all, 0 = CPU only.",
+        default=DEFAULT_N_GPU_LAYERS,
+        help=CLI_GPU_LAYERS_HELP,
     )
     parser.add_argument(
         "--ctx-size",
         type=int,
-        default=4096,
-        help="Context window size.",
+        default=DEFAULT_N_CTX,
+        help=CLI_CTX_SIZE_HELP,
     )
     parser.add_argument(
         "--threads",
         type=int,
-        default=4,
-        help="Number of CPU threads to use.",
+        default=DEFAULT_N_THREADS,
+        help=CLI_THREADS_HELP,
     )
 
     args = parser.parse_args()
 
     model_path = Path(args.model)
     if not model_path.exists():
-        print(f"❌ Model file not found: {model_path}")
+        print(MODEL_FILE_NOT_FOUND_MSG.format(path=model_path))
         return
-    print(f"Model loaded successfully: {model_path}")
+    print(MODEL_LOADED_CLI_MSG.format(path=model_path))
     # Instantiate the backend with the desired settings
     backend = LLMBackend(
         model_path=str(model_path),

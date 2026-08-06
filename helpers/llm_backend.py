@@ -6,6 +6,22 @@ from typing import AsyncGenerator, Optional
 
 from llama_cpp import Llama
 
+from constants import (
+    DEFAULT_MAX_TOKENS,
+    DEFAULT_N_CTX,
+    DEFAULT_N_GPU_LAYERS,
+    DEFAULT_N_THREADS,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_VERBOSE,
+    ERROR_TOKEN_TEMPLATE,
+    GPU_LAYERS_LOG_MSG,
+    MODEL_LOADED_BACKEND_MSG,
+    PROMPT_STOP_TOKENS,
+    PROMPT_TEMPLATE,
+    TOKEN_QUEUE_IDLE_SLEEP_SECS,
+    TOKEN_QUEUE_POLL_TIMEOUT_SECS,
+)
+
 
 class LLMBackend:
     """Interface for an LLM backend. Currently implemented with llama-cpp-python."""
@@ -13,10 +29,10 @@ class LLMBackend:
     def __init__(
         self,
         model_path: str,
-        n_ctx: int = 4096,
-        n_gpu_layers: int = -1,  # -1 = all layers to GPU, 0 = CPU only
-        n_threads: int = 4,
-        verbose: bool = False,
+        n_ctx: int = DEFAULT_N_CTX,
+        n_gpu_layers: int = DEFAULT_N_GPU_LAYERS,  # -1 = all layers to GPU, 0 = CPU only
+        n_threads: int = DEFAULT_N_THREADS,
+        verbose: bool = DEFAULT_VERBOSE,
     ):
         self.model_path = model_path
         self.n_ctx = n_ctx
@@ -36,8 +52,8 @@ class LLMBackend:
                 n_threads=self.n_threads,
                 verbose=self.verbose,
             )
-            print(f"✅ Model loaded: {self.model_path}")
-            print(f"   GPU layers: {self.n_gpu_layers}")
+            print(MODEL_LOADED_BACKEND_MSG.format(path=self.model_path))
+            print(GPU_LAYERS_LOG_MSG.format(gpu_layers=self.n_gpu_layers))
 
     async def generate_stream(self, prompt: str) -> AsyncGenerator[str, None]:
         """
@@ -48,7 +64,7 @@ class LLMBackend:
             raise RuntimeError("Model not loaded. Call .load() first.")
 
         # Build the chat prompt (adjust to your model's template)
-        full_prompt = f"<|user|>\n{prompt}\n<|assistant|>\n"
+        full_prompt = PROMPT_TEMPLATE.format(prompt=prompt)
 
         # Queue to pass tokens from the worker thread to the async generator
         token_queue = queue.Queue()
@@ -59,10 +75,10 @@ class LLMBackend:
                 # The blocking generator from llama-cpp-python
                 stream = self._llm.create_completion(
                     full_prompt,
-                    max_tokens=512,
-                    temperature=0.7,
+                    max_tokens=DEFAULT_MAX_TOKENS,
+                    temperature=DEFAULT_TEMPERATURE,
                     stream=True,
-                    stop=["<|user|>", "<|assistant|>"],
+                    stop=PROMPT_STOP_TOKENS,
                     echo=False,
                 )
                 for chunk in stream:
@@ -70,7 +86,7 @@ class LLMBackend:
                     if token:
                         token_queue.put(token)
             except Exception as e:
-                token_queue.put(f"[ERROR: {e}]")
+                token_queue.put(ERROR_TOKEN_TEMPLATE.format(error=e))
             finally:
                 done.set()
 
@@ -81,8 +97,8 @@ class LLMBackend:
         # Yield tokens from the queue asynchronously
         while not done.is_set() or not token_queue.empty():
             try:
-                token = token_queue.get(timeout=0.05)
+                token = token_queue.get(timeout=TOKEN_QUEUE_POLL_TIMEOUT_SECS)
                 yield token
             except queue.Empty:
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(TOKEN_QUEUE_IDLE_SLEEP_SECS)
                 continue

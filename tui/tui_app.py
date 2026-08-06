@@ -10,7 +10,18 @@ from textual.app import App
 from textual.widgets import Input
 
 from tui.tui_layout import ChatLayout
-from system.llm_backend import LLMBackend
+from helpers.llm_backend import LLMBackend
+from constants import (
+    LOADING_CONTAINER_ID,
+    LOADING_TEXT_ID,
+    MODEL_LOAD_FAILED_MSG,
+    READY_BANNER,
+    ROLE_ASSISTANT,
+    ROLE_USER,
+    STATE_PROCESSING,
+    STATE_READY,
+    STATE_LOADING,
+)
 
 
 class ChatTUI(ChatLayout, App):
@@ -19,22 +30,24 @@ class ChatTUI(ChatLayout, App):
         self.backend = backend
 
     def on_mount(self) -> None:
-        self.status_icon.set_state("loading")
+        self.status_icon.set_state(STATE_LOADING)
         self.run_worker(self._load_model())
 
     async def _load_model(self) -> None:
         try:
             self.backend.load()
         except Exception as e:
-            self.query_one("#loading-text").update(f"❌ Failed to load model: {e}")
+            self.query_one(f"#{LOADING_TEXT_ID}").update(
+                MODEL_LOAD_FAILED_MSG.format(error=e)
+            )
             return
 
-        self.query_one("#loading-container").display = False
+        self.query_one(f"#{LOADING_CONTAINER_ID}").display = False
         self.chat_area.display = True
-        self.chat_area.set_banner("🤖 Assistant ready! Type your message below.")
+        self.chat_area.set_banner(READY_BANNER)
 
         self.input.disabled = False
-        self.status_icon.set_state("ready")
+        self.status_icon.set_state(STATE_READY)
         self.input.focus()
 
     @on(Input.Submitted)
@@ -45,18 +58,18 @@ class ChatTUI(ChatLayout, App):
 
         self.input.value = ""
         self.input.disabled = True
-        self.status_icon.set_state("processing")
+        self.status_icon.set_state(STATE_PROCESSING)
 
-        self.chat_area.add_message("user", user_text)
-        self.chat_area.add_message("assistant", "")
+        self.chat_area.add_message(ROLE_USER, user_text)
+        self.chat_area.add_message(ROLE_ASSISTANT, "")
         self.run_worker(self._stream_assistant_response(user_text))
 
     async def _stream_assistant_response(self, user_prompt: str) -> None:
         assistant_reply = ""
         async for token in self.backend.generate_stream(user_prompt):
             assistant_reply += token
-            self.chat_area.update_last("assistant", assistant_reply)
+            self.chat_area.update_last(ROLE_ASSISTANT, assistant_reply)
 
         self.input.disabled = False
-        self.status_icon.set_state("ready")
+        self.status_icon.set_state(STATE_READY)
         self.input.focus()

@@ -11,40 +11,46 @@ from __future__ import annotations
 from textual.timer import Timer
 from textual.widgets import Static, TextArea
 
+from constants import (
+    ROLE_LABELS,
+    STATUS_READY_GLYPH,
+    STATUS_SPINNER_CHARS,
+    STATUS_SPINNER_INTERVAL_SECS,
+    STATE_READY,
+    VALID_STATUS_STATES,
+)
+
 
 class StatusIcon(Static):
     """A small icon that shows a spinner (loading/processing) or a ready
     glyph. Owns its own animation timer — callers just call `set_state`.
     """
 
-    SPINNER_CHARS = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
-    READY_GLYPH = "✎"
-
     def __init__(self, *args, **kwargs):
-        super().__init__(self.READY_GLYPH, *args, **kwargs)
+        super().__init__(STATUS_READY_GLYPH, *args, **kwargs)
         self._spinner_index = 0
         self._timer: Timer | None = None
-        self._state = "ready"
-        self.add_class("ready")
+        self._state = STATE_READY
+        self.add_class(STATE_READY)
 
     def on_mount(self) -> None:
-        self._timer = self.set_interval(0.12, self._tick)
+        self._timer = self.set_interval(STATUS_SPINNER_INTERVAL_SECS, self._tick)
 
     def _tick(self) -> None:
-        if self._state == "ready":
+        if self._state == STATE_READY:
             return
-        self._spinner_index = (self._spinner_index + 1) % len(self.SPINNER_CHARS)
-        self.update(self.SPINNER_CHARS[self._spinner_index])
+        self._spinner_index = (self._spinner_index + 1) % len(STATUS_SPINNER_CHARS)
+        self.update(STATUS_SPINNER_CHARS[self._spinner_index])
 
     def set_state(self, state: str) -> None:
         """state: 'ready' | 'loading' | 'processing'"""
-        if state not in ("ready", "loading", "processing"):
+        if state not in VALID_STATUS_STATES:
             raise ValueError(f"Unknown status state: {state!r}")
         self._state = state
-        self.remove_class("ready", "loading", "processing")
+        self.remove_class(*VALID_STATUS_STATES)
         self.add_class(state)
         self.update(
-            self.READY_GLYPH if state == "ready" else self.SPINNER_CHARS[self._spinner_index]
+            STATUS_READY_GLYPH if state == STATE_READY else STATUS_SPINNER_CHARS[self._spinner_index]
         )
 
 
@@ -80,7 +86,7 @@ class ChatLog(TextArea):
     def _render(self) -> None:
         lines = []
         for role, text in self._messages:
-            label = "You" if role == "user" else "Assistant"
+            label = ROLE_LABELS.get(role, role)
             lines.append(f"{label}: {text}")
         self.text = "\n".join(lines) + ("\n" if lines else "")
         self._scroll_to_end()

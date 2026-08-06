@@ -10,6 +10,22 @@ from textual.containers import Center, Horizontal
 from textual.widgets import Footer, Input, Static
 
 from tui.tui_widgets import ChatLog, StatusIcon
+from constants import (
+    CHAT_AREA_ID,
+    ERROR_TEXT_ID,
+    INPUT_BOX_ID,
+    INPUT_CONTAINER_ID,
+    INPUT_PLACEHOLDER,
+    LOADING_CONTAINER_ID,
+    LOADING_MESSAGE,
+    LOADING_TEXT_ID,
+    STATE_LOADING,
+    STATE_PROCESSING,
+    STATE_READY,
+    STATUS_ICON_ID,
+    ROLE_ASSISTANT,
+    ROLE_USER,
+)
 
 
 class ChatLayout:
@@ -20,72 +36,72 @@ class ChatLayout:
     between the layout and the app that mixes it in.
     """
 
-    CSS = """
-    #chat-area {
+    CSS = f"""
+    #{CHAT_AREA_ID} {{
         height: 1fr;
         background: $surface;
         border: solid $primary;
         padding: 1;
-    }
-    #input-container {
+    }}
+    #{INPUT_CONTAINER_ID} {{
         height: 3;
         margin-top: 1;
         layout: horizontal;
         align: center middle;
-    }
-    #input-box {
+    }}
+    #{INPUT_BOX_ID} {{
         width: 1fr;
         height: 3;
-    }
-    #status-icon {
+    }}
+    #{STATUS_ICON_ID} {{
         width: 4;
         height: 3;
         content-align: center middle;
         text-style: bold;
-    }
-    #status-icon.ready {
+    }}
+    #{STATUS_ICON_ID}.{STATE_READY} {{
         color: $success;
-    }
-    #status-icon.loading {
+    }}
+    #{STATUS_ICON_ID}.{STATE_LOADING} {{
         color: #ffffff;
-    }
-    #status-icon.processing {
+    }}
+    #{STATUS_ICON_ID}.{STATE_PROCESSING} {{
         color: #ffffff;
-    }
-    #loading-container {
+    }}
+    #{LOADING_CONTAINER_ID} {{
         height: 1fr;
         align: center middle;
-    }
-    #loading-text {
+    }}
+    #{LOADING_TEXT_ID} {{
         text-align: center;
         margin: 1;
         color: #ffffff;
-    }
-    .user {
+    }}
+    .{ROLE_USER} {{
         color: $success;
-    }
-    .assistant {
+    }}
+    .{ROLE_ASSISTANT} {{
         color: $secondary;
-    }
-    #error-text {
+    }}
+    #{ERROR_TEXT_ID} {{
         color: $error;
         text-style: bold;
-    }
+    }}
     """
 
     def compose(self) -> ComposeResult:
-        with Center(id="loading-container"):
-            yield Static("⏳ Loading model… please wait.", id="loading-text")
+        with Center(id=LOADING_CONTAINER_ID):
+            yield Static(LOADING_MESSAGE, id=LOADING_TEXT_ID)
 
-        self.chat_area = ChatLog(id="chat-area")
+        self.chat_area = ChatLog(id=CHAT_AREA_ID)
         yield self.chat_area
 
-        with Horizontal(id="input-container"):
-            self.status_icon = StatusIcon(id="status-icon")
+        with Horizontal(id=INPUT_CONTAINER_ID):
+            self.status_icon = StatusIcon(id=STATUS_ICON_ID)
             yield self.status_icon
 
             self.input = Input(
-                placeholder="Type your message…", id="input-box", disabled=True
+                placeholder=INPUT_PLACEHOLDER, id=INPUT_BOX_ID, disabled=True
             )
             yield self.input
 
