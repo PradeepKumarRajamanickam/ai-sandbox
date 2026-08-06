@@ -9,8 +9,8 @@ from textual import on
 from textual.app import App
 from textual.widgets import Input
 
-from tui_layout import ChatLayout
-from llm_backend import LLMBackend
+from tui.tui_layout import ChatLayout
+from system.llm_backend import LLMBackend
 
 
 class ChatTUI(ChatLayout, App):

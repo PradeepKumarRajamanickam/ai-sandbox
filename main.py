@@ -1,9 +1,8 @@
 # main.py
 import argparse
 from pathlib import Path
-from llm_backend import LLMBackend
-from tui_app import ChatTUI
-
+from system.llm_backend import LLMBackend
+from tui.tui_app import ChatTUI
 
 def main():
     parser = argparse.ArgumentParser(

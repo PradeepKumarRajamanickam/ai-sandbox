@@ -9,7 +9,7 @@ from textual.app import ComposeResult
 from textual.containers import Center, Horizontal
 from textual.widgets import Footer, Input, Static
 
-from tui_widgets import ChatLog, StatusIcon
+from tui.tui_widgets import ChatLog, StatusIcon
 
 
 class ChatLayout:
