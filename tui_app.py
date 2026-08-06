@@ -30,17 +30,17 @@ class ChatTUI(App):
         width: 4;
         height: 3;
         content-align: center middle;
-        margin-right: 1;
         text-style: bold;
     }
+    /* Set spinner colors to white for loading and processing states */
     #status-icon.ready {
         color: $success;
     }
     #status-icon.loading {
-        color: $warning;
+        color: #ffffff;
     }
     #status-icon.processing {
-        color: $primary;
+        color: #ffffff;
     }
     #loading-container {
         height: 1fr;
@@ -49,6 +49,7 @@ class ChatTUI(App):
     #loading-text {
         text-align: center;
         margin: 1;
+        color: #ffffff; /* Optional: makes initial loading text white too */
     }
     .user {
         color: $success;

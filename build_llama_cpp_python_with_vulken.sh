@@ -20,7 +20,9 @@ echo "=== 3. Installing Python build requirements inside virtual environment ===
 uv pip install scikit-build-core pathspec
 
 echo "=== 4. Compiling llama-cpp-python with Intel Vulkan iGPU support ==="
-CC=gcc CXX=g++ CMAKE_ARGS="-DGGML_VULKAN=on" uv pip install llama-cpp-python --no-cache --no-build-isolation
+# Fix 1: Added --force-reinstall to overwrite cached environment state
+# Fix 2: Removed --no-build-isolation to allow build dependencies to resolve correctly
+CC=gcc CXX=g++ CMAKE_ARGS="-DGGML_VULKAN=on" uv pip install llama-cpp-python --no-cache --force-reinstall
 
 echo "=== 5. Verifying build output ==="
 python -c "from llama_cpp import Llama; print('\n[SUCCESS] Vulkan Active:', Llama.ggml_cpu_has_vulkan())"
