@@ -42,6 +42,7 @@ MODEL_FILE_NOT_FOUND_MSG = "❌ Model file not found: {path}"
 MODEL_LOADED_CLI_MSG = "Model loaded successfully: {path}"
 MODEL_LOADED_BACKEND_MSG = "✅ Model loaded: {path}"
 GPU_LAYERS_LOG_MSG = "   GPU layers: {gpu_layers}"
+INTERRUPTED_SUFFIX = "\n\n_[interrupted]_"
 
 # --- LLM prompt template ---------------------------------------------
 PROMPT_USER_TAG = "<|user|>"

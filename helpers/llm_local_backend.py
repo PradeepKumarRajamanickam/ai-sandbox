@@ -41,6 +41,7 @@ class LocalLLMBackend:
         self.verbose = verbose
 
         self._llm: Optional[Llama] = None
+        self._stop_event: Optional[threading.Event] = None
 
     def load(self) -> None:
         """Lazy‑load the model. Called once at startup."""
@@ -54,6 +55,16 @@ class LocalLLMBackend:
             )
             print(MODEL_LOADED_BACKEND_MSG.format(path=self.model_path))
             print(GPU_LAYERS_LOG_MSG.format(gpu_layers=self.n_gpu_layers))
+
+    def cancel(self) -> None:
+        """Signal the in-flight generate_stream() call (if any) to stop.
+
+        Safe to call even if nothing is generating. Because the worker
+        thread blocks on llama.cpp between tokens, the stream stops after
+        the token currently being computed rather than instantly.
+        """
+        if self._stop_event is not None:
+            self._stop_event.set()
 
     async def generate_stream(self,
     input_prompt: str, 
@@ -72,6 +83,8 @@ class LocalLLMBackend:
         # Queue to pass tokens from the worker thread to the async generator
         token_queue = queue.Queue()
         done = threading.Event()
+        stop_event = threading.Event()
+        self._stop_event = stop_event
 
         def worker() -> None:
             try:
@@ -85,6 +98,8 @@ class LocalLLMBackend:
                     echo=False,
                 )
                 for chunk in stream:
+                    if stop_event.is_set():
+                        break
                     token = chunk["choices"][0]["text"]
                     if token:
                         token_queue.put(token)
@@ -97,11 +112,19 @@ class LocalLLMBackend:
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
 
-        # Yield tokens from the queue asynchronously
-        while not done.is_set() or not token_queue.empty():
-            try:
-                token = token_queue.get(timeout=TOKEN_QUEUE_POLL_TIMEOUT_SECS)
-                yield token
-            except queue.Empty:
-                await asyncio.sleep(TOKEN_QUEUE_IDLE_SLEEP_SECS)
-                continue
+        try:
+            # Yield tokens from the queue asynchronously
+            while not done.is_set() or not token_queue.empty():
+                if stop_event.is_set():
+                    break
+                try:
+                    token = token_queue.get(timeout=TOKEN_QUEUE_POLL_TIMEOUT_SECS)
+                    yield token
+                except queue.Empty:
+                    await asyncio.sleep(TOKEN_QUEUE_IDLE_SLEEP_SECS)
+                    continue
+        finally:
+            # Only clear if this call still owns it (a newer call may have
+            # already replaced it).
+            if self._stop_event is stop_event:
+                self._stop_event = None

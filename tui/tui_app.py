@@ -7,11 +7,13 @@ the small public API each widget exposes (set_state, add_message, etc).
 """
 from textual import on
 from textual.app import App
+from textual.binding import Binding
 from textual.widgets import Input
 
 from tui.tui_layout import ChatLayout
 from helpers.llm_local_backend import LocalLLMBackend
 from constants import (
+    INTERRUPTED_SUFFIX,
     LOADING_CONTAINER_ID,
     LOADING_TEXT_ID,
     MODEL_LOAD_FAILED_MSG,
@@ -25,9 +27,17 @@ from constants import (
 
 
 class ChatTUI(ChatLayout, App):
+    # priority=True makes this fire even while the Input widget has focus,
+    # instead of being swallowed as a "blur" key by Input itself.
+    BINDINGS = [
+        Binding("escape", "interrupt", "Stop generating", priority=True),
+    ]
+
     def __init__(self, backend: LocalLLMBackend):
         super().__init__()
         self.backend = backend
+        self._gen_worker = None
+        self._interrupted = False
 
     def on_mount(self) -> None:
         self.status_icon.set_state(STATE_LOADING)
@@ -62,7 +72,15 @@ class ChatTUI(ChatLayout, App):
 
         self.chat_area.add_message(ROLE_USER, user_text)
         self.chat_area.add_message(ROLE_ASSISTANT, "")
-        self.run_worker(self._stream_assistant_response(user_text))
+        self._interrupted = False
+        self._gen_worker = self.run_worker(self._stream_assistant_response(user_text))
+
+    def action_interrupt(self) -> None:
+        """Bound to Escape. Stops an in-flight generation, if any."""
+        if not self.input.disabled:
+            return  # nothing is generating right now
+        self._interrupted = True
+        self.backend.cancel()
 
     async def _stream_assistant_response(self, user_prompt: str) -> None:
         assistant_reply = ""
@@ -70,6 +88,12 @@ class ChatTUI(ChatLayout, App):
             assistant_reply += token
             self.chat_area.update_last(ROLE_ASSISTANT, assistant_reply)
 
+        if self._interrupted:
+            assistant_reply += INTERRUPTED_SUFFIX
+            self.chat_area.update_last(ROLE_ASSISTANT, assistant_reply)
+            self._interrupted = False
+
+        self._gen_worker = None
         self.input.disabled = False
         self.status_icon.set_state(STATE_READY)
         self.input.focus()
