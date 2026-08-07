@@ -9,6 +9,7 @@ App (logic layer, see tui_app.py) calls into.
 from __future__ import annotations
 
 from textual import events
+from textual.binding import Binding
 from textual.message import Message
 from textual.timer import Timer
 from textual.widgets import Static, TextArea
@@ -67,8 +68,9 @@ class ChatInput(TextArea):
     terminals that report extended key info (e.g. kitty, iTerm2, WezTerm,
     the Kitty keyboard protocol / CSI-u). On terminals that don't, both
     keys look identical to the app and Shift+Enter will submit instead
-    of inserting a newline — that's a terminal limitation, not something
-    this widget can work around.
+    of inserting a newline. Ctrl+J (linefeed) is bound as a fallback for
+    that case — it's sent identically by virtually every terminal, so it
+    always inserts a newline regardless of Shift+Enter support.
     """
 
     class Submitted(Message):
@@ -79,6 +81,24 @@ class ChatInput(TextArea):
             self.value = value
             super().__init__()
 
+    # Declared purely so the Footer status line shows a hint while this
+    # widget is focused — the actual key handling happens in `_on_key`
+    # below (TextArea intercepts "enter" for its own newline-insert
+    # behaviour before normal binding dispatch would run, so we can't
+    # rely on bindings alone to do the work). Both paths call the same
+    # `action_*` methods, so there's a single source of truth either way.
+    BINDINGS = [
+        Binding("enter", "submit_message", "Send", show=True),
+        Binding("shift+enter", "insert_newline", "New line (or ctrl+j)", show=True),
+        Binding("ctrl+j", "insert_newline", "New line", show=False),
+    ]
+
+    def action_insert_newline(self) -> None:
+        self.insert("\n")
+
+    def action_submit_message(self) -> None:
+        self.post_message(self.Submitted(self, self.text))
+
     async def _on_key(self, event: events.Key) -> None:
         if self.read_only:
             await super()._on_key(event)
@@ -87,13 +107,13 @@ class ChatInput(TextArea):
         if event.key in ("shift+enter", "ctrl+j"):
             event.stop()
             event.prevent_default()
-            self.insert("\n")
+            self.action_insert_newline()
             return
 
         if event.key == "enter":
             event.stop()
             event.prevent_default()
-            self.post_message(self.Submitted(self, self.text))
+            self.action_submit_message()
             return
 
         await super()._on_key(event)
