@@ -55,7 +55,10 @@ class LocalLLMBackend:
             print(MODEL_LOADED_BACKEND_MSG.format(path=self.model_path))
             print(GPU_LAYERS_LOG_MSG.format(gpu_layers=self.n_gpu_layers))
 
-    async def generate_stream(self, prompt: str) -> AsyncGenerator[str, None]:
+    async def generate_stream(self,
+    input_prompt: str, 
+    temperature: float = DEFAULT_TEMPERATURE
+    ) -> AsyncGenerator[str, None]:
         """
         Stream tokens from the model as an async generator.
         Uses a background thread to keep the async event loop responsive.
@@ -64,7 +67,7 @@ class LocalLLMBackend:
             raise RuntimeError("Model not loaded. Call .load() first.")
 
         # Build the chat prompt (adjust to your model's template)
-        full_prompt = PROMPT_TEMPLATE.format(prompt=prompt)
+        full_prompt = PROMPT_TEMPLATE.format(prompt=input_prompt)
 
         # Queue to pass tokens from the worker thread to the async generator
         token_queue = queue.Queue()
@@ -76,7 +79,7 @@ class LocalLLMBackend:
                 stream = self._llm.create_completion(
                     full_prompt,
                     max_tokens=DEFAULT_MAX_TOKENS,
-                    temperature=DEFAULT_TEMPERATURE,
+                    temperature=temperature,
                     stream=True,
                     stop=PROMPT_STOP_TOKENS,
                     echo=False,
