@@ -2,7 +2,7 @@
 import asyncio
 import queue
 import threading
-from typing import AsyncGenerator, Optional
+from typing import AsyncGenerator, List, Optional
 
 from llama_cpp import Llama
 
@@ -16,8 +16,6 @@ from constants import (
     ERROR_TOKEN_TEMPLATE,
     GPU_LAYERS_LOG_MSG,
     MODEL_LOADED_BACKEND_MSG,
-    PROMPT_STOP_TOKENS,
-    PROMPT_TEMPLATE,
     TOKEN_QUEUE_IDLE_SLEEP_SECS,
     TOKEN_QUEUE_POLL_TIMEOUT_SECS,
 )
@@ -77,19 +75,23 @@ class LocalLLMBackend:
         if self._llm is not None:
             self._llm.reset()
 
-    async def generate_stream(self,
-    input_prompt: str, 
-    temperature: float = DEFAULT_TEMPERATURE
+    async def generate_stream(
+        self,
+        full_prompt: str,
+        stop: Optional[List[str]] = None,
+        temperature: float = DEFAULT_TEMPERATURE,
     ) -> AsyncGenerator[str, None]:
         """
         Stream tokens from the model as an async generator.
+
+        `full_prompt` must already be in whatever format this model expects
+        (see prompt_processing_utils.build_prompt) — this method has no
+        opinion on chat templates, it just runs inference.
+
         Uses a background thread to keep the async event loop responsive.
         """
         if self._llm is None:
             raise RuntimeError("Model not loaded. Call .load() first.")
-
-        # Build the chat prompt (adjust to your model's template)
-        full_prompt = PROMPT_TEMPLATE.format(prompt=input_prompt)
 
         # Queue to pass tokens from the worker thread to the async generator
         token_queue = queue.Queue()
@@ -105,7 +107,7 @@ class LocalLLMBackend:
                     max_tokens=DEFAULT_MAX_TOKENS,
                     temperature=temperature,
                     stream=True,
-                    stop=PROMPT_STOP_TOKENS,
+                    stop=stop or [],
                     echo=False,
                 )
                 for chunk in stream:

@@ -1,7 +1,7 @@
 # main.py
 import argparse
 from pathlib import Path
-from helpers.llm_local_backend import LocalLLMBackend
+import systems.prompt_processing as prompt_processing
 from tui.tui_app import ChatTUI
 from constants import (
     CLI_CTX_SIZE_HELP,
@@ -51,8 +51,10 @@ def main():
         print(MODEL_FILE_NOT_FOUND_MSG.format(path=model_path))
         return
     print(MODEL_LOADED_CLI_MSG.format(path=model_path))
-    # Instantiate the backend with the desired settings
-    backend = LocalLLMBackend(
+    # Initialize the prompt-processing singleton with the desired settings.
+    # This constructs the backend but does not load the model yet — the
+    # TUI triggers the (slow) load itself via prompt_processing.load_model().
+    prompt_processing.init(
         model_path=str(model_path),
         n_ctx=args.ctx_size,
         n_gpu_layers=args.gpu_layers,
@@ -61,7 +63,7 @@ def main():
     )
 
     # Run the UI
-    app = ChatTUI(backend)
+    app = ChatTUI()
     app.run()
 
 

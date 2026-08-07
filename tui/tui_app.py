@@ -10,8 +10,8 @@ from textual.app import App
 from textual.binding import Binding
 from textual.widgets import Input
 
+import systems.prompt_processing as prompt_processing
 from tui.tui_layout import ChatLayout
-from helpers.llm_local_backend import LocalLLMBackend
 from constants import (
     CONTEXT_CLEARED_BANNER,
     INTERRUPTED_SUFFIX,
@@ -35,9 +35,8 @@ class ChatTUI(ChatLayout, App):
         Binding("ctrl+l", "clear_context", "Clear context", priority=True),
     ]
 
-    def __init__(self, backend: LocalLLMBackend):
+    def __init__(self):
         super().__init__()
-        self.backend = backend
         self._gen_worker = None
         self._interrupted = False
 
@@ -47,7 +46,7 @@ class ChatTUI(ChatLayout, App):
 
     async def _load_model(self) -> None:
         try:
-            self.backend.load()
+            prompt_processing.load_model()
         except Exception as e:
             self.query_one(f"#{LOADING_TEXT_ID}").update(
                 MODEL_LOAD_FAILED_MSG.format(error=e)
@@ -82,7 +81,7 @@ class ChatTUI(ChatLayout, App):
         if not self.input.disabled:
             return  # nothing is generating right now
         self._interrupted = True
-        self.backend.cancel()
+        prompt_processing.interrupt()
 
     def action_clear_context(self) -> None:
         """Bound to Ctrl+L. Wipes both the on-screen transcript and the
@@ -95,14 +94,14 @@ class ChatTUI(ChatLayout, App):
         """
         if self.input.disabled:
             return
-        self.backend.reset_context()
+        prompt_processing.clear_context()
         self.chat_area.clear_log()
         self.chat_area.set_banner(CONTEXT_CLEARED_BANNER)
         self.input.focus()
 
     async def _stream_assistant_response(self, user_prompt: str) -> None:
         assistant_reply = ""
-        async for token in self.backend.generate_stream(user_prompt):
+        async for token in prompt_processing.send_message(user_prompt):
             assistant_reply += token
             self.chat_area.update_last(ROLE_ASSISTANT, assistant_reply)
 
