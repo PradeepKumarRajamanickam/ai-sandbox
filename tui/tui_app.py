@@ -8,10 +8,10 @@ the small public API each widget exposes (set_state, add_message, etc).
 from textual import on
 from textual.app import App
 from textual.binding import Binding
-from textual.widgets import Input
 
 import systems.prompt_processing as prompt_processing
 from tui.tui_layout import ChatLayout
+from tui.tui_widgets import ChatInput
 from constants import (
     CONTEXT_CLEARED_BANNER,
     INTERRUPTED_SUFFIX,
@@ -61,13 +61,13 @@ class ChatTUI(ChatLayout, App):
         self.status_icon.set_state(STATE_READY)
         self.input.focus()
 
-    @on(Input.Submitted)
-    def on_input_submitted(self, event: Input.Submitted) -> None:
+    @on(ChatInput.Submitted)
+    def on_input_submitted(self, event: ChatInput.Submitted) -> None:
         user_text = event.value.strip()
         if not user_text or self.input.disabled:
             return
 
-        self.input.value = ""
+        self.input.text = ""
         self.input.disabled = True
         self.status_icon.set_state(STATE_PROCESSING)
 

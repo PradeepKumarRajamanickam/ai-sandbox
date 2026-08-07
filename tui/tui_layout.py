@@ -7,9 +7,9 @@ actual behaviour (see tui_app.py).
 """
 from textual.app import ComposeResult
 from textual.containers import Center, Horizontal
-from textual.widgets import Footer, Input, Static
+from textual.widgets import Footer, Static
 
-from tui.tui_widgets import ChatLog, StatusIcon
+from tui.tui_widgets import ChatInput, ChatLog, StatusIcon
 from constants import (
     CHAT_AREA_ID,
     ERROR_TEXT_ID,
@@ -44,18 +44,18 @@ class ChatLayout:
         padding: 1;
     }}
     #{INPUT_CONTAINER_ID} {{
-        height: 3;
+        height: 5;
         margin-top: 1;
         layout: horizontal;
         align: center middle;
     }}
     #{INPUT_BOX_ID} {{
         width: 1fr;
-        height: 3;
+        height: 5;
     }}
     #{STATUS_ICON_ID} {{
         width: 4;
-        height: 3;
+        height: 5;
         content-align: center middle;
         text-style: bold;
     }}
@@ -100,7 +100,7 @@ class ChatLayout:
             self.status_icon = StatusIcon(id=STATUS_ICON_ID)
             yield self.status_icon
 
-            self.input = Input(
+            self.input = ChatInput(
                 placeholder=INPUT_PLACEHOLDER, id=INPUT_BOX_ID, disabled=True
             )
             yield self.input

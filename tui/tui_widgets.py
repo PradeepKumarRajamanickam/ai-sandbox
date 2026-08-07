@@ -8,6 +8,8 @@ App (logic layer, see tui_app.py) calls into.
 """
 from __future__ import annotations
 
+from textual import events
+from textual.message import Message
 from textual.timer import Timer
 from textual.widgets import Static, TextArea
 
@@ -52,6 +54,49 @@ class StatusIcon(Static):
         self.update(
             STATUS_READY_GLYPH if state == STATE_READY else STATUS_SPINNER_CHARS[self._spinner_index]
         )
+
+
+class ChatInput(TextArea):
+    """Multi-line message composer.
+
+    Built on `TextArea` (not `Input`) because `Input` is single-line only
+    and can never hold a line break, regardless of key bindings. Enter
+    submits the message; Shift+Enter inserts a newline instead.
+
+    Note: Shift+Enter is only distinguishable from plain Enter on
+    terminals that report extended key info (e.g. kitty, iTerm2, WezTerm,
+    the Kitty keyboard protocol / CSI-u). On terminals that don't, both
+    keys look identical to the app and Shift+Enter will submit instead
+    of inserting a newline — that's a terminal limitation, not something
+    this widget can work around.
+    """
+
+    class Submitted(Message):
+        """Posted when the user presses Enter (without Shift)."""
+
+        def __init__(self, chat_input: "ChatInput", value: str) -> None:
+            self.chat_input = chat_input
+            self.value = value
+            super().__init__()
+
+    async def _on_key(self, event: events.Key) -> None:
+        if self.read_only:
+            await super()._on_key(event)
+            return
+
+        if event.key in ("shift+enter", "ctrl+j"):
+            event.stop()
+            event.prevent_default()
+            self.insert("\n")
+            return
+
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Submitted(self, self.text))
+            return
+
+        await super()._on_key(event)
 
 
 class ChatLog(TextArea):
