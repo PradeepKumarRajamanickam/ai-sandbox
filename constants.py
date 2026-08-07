@@ -43,6 +43,7 @@ MODEL_LOADED_CLI_MSG = "Model loaded successfully: {path}"
 MODEL_LOADED_BACKEND_MSG = "✅ Model loaded: {path}"
 GPU_LAYERS_LOG_MSG = "   GPU layers: {gpu_layers}"
 INTERRUPTED_SUFFIX = "\n\n_[interrupted]_"
+CONTEXT_CLEARED_BANNER = "🧹 Context cleared. Type your message below."
 
 # --- LLM prompt template ---------------------------------------------
 PROMPT_USER_TAG = "<|user|>"

@@ -13,6 +13,7 @@ from textual.widgets import Input
 from tui.tui_layout import ChatLayout
 from helpers.llm_local_backend import LocalLLMBackend
 from constants import (
+    CONTEXT_CLEARED_BANNER,
     INTERRUPTED_SUFFIX,
     LOADING_CONTAINER_ID,
     LOADING_TEXT_ID,
@@ -27,10 +28,11 @@ from constants import (
 
 
 class ChatTUI(ChatLayout, App):
-    # priority=True makes this fire even while the Input widget has focus,
-    # instead of being swallowed as a "blur" key by Input itself.
+    # priority=True makes these fire even while the Input widget has focus,
+    # instead of being swallowed as a "blur"/text-editing key by Input itself.
     BINDINGS = [
         Binding("escape", "interrupt", "Stop generating", priority=True),
+        Binding("ctrl+l", "clear_context", "Clear context", priority=True),
     ]
 
     def __init__(self, backend: LocalLLMBackend):
@@ -81,6 +83,22 @@ class ChatTUI(ChatLayout, App):
             return  # nothing is generating right now
         self._interrupted = True
         self.backend.cancel()
+
+    def action_clear_context(self) -> None:
+        """Bound to Ctrl+L. Wipes both the on-screen transcript and the
+        model's internal KV-cache/token state, so the next message starts
+        a fresh conversation instead of continuing this one.
+
+        Ignored while a generation is in flight, since resetting the
+        model's state out from under the worker thread mid-stream would
+        race with it.
+        """
+        if self.input.disabled:
+            return
+        self.backend.reset_context()
+        self.chat_area.clear_log()
+        self.chat_area.set_banner(CONTEXT_CLEARED_BANNER)
+        self.input.focus()
 
     async def _stream_assistant_response(self, user_prompt: str) -> None:
         assistant_reply = ""

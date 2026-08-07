@@ -83,6 +83,12 @@ class ChatLog(TextArea):
         self.text = text
         self._scroll_to_end()
 
+    def clear_log(self) -> None:
+        """Drop all messages and blank the transcript."""
+        self._messages = []
+        self.text = ""
+        self._scroll_to_end()
+
     def _render(self) -> None:
         lines = []
         for role, text in self._messages:

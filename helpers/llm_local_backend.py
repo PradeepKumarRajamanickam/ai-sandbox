@@ -66,6 +66,17 @@ class LocalLLMBackend:
         if self._stop_event is not None:
             self._stop_event.set()
 
+    def reset_context(self) -> None:
+        """Wipe the model's internal state (KV cache + evaluated-token
+        count), so the next generate_stream() call starts from a clean
+        slate instead of building on prior turns.
+
+        Must not be called while a generation is in flight — the worker
+        thread and this call would race on the same Llama instance.
+        """
+        if self._llm is not None:
+            self._llm.reset()
+
     async def generate_stream(self,
     input_prompt: str, 
     temperature: float = DEFAULT_TEMPERATURE
