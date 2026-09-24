@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import keyword
+import re
 import sys
 import time
 from typing import Any
@@ -26,6 +28,14 @@ from llama_cpp import Llama
 SEP_STEP: str = "─" * 60
 SEP_FINAL: str = "═" * 60
 MAX_NEW_INPUTS: int = 3
+PLACEHOLDER_RE: re.Pattern[str] = re.compile(r"\$(\d+)")
+ASSIGN_RE: re.Pattern[str] = re.compile(r"(?<![=!<>:])=(?!=)")
+RESERVED_NAMES: set[str] = {
+    "sum", "len", "min", "max", "abs", "int", "float", "str", "list",
+    "dict", "set", "tuple", "bool", "bytes", "filter", "map", "zip",
+    "range", "enumerate", "sorted", "reversed", "any", "all", "print",
+    "round", "pow", "divmod",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -111,13 +121,23 @@ def build_system_prompt() -> str:
         "\n"
         "Rules:\n"
         "- Exactly one expression. No statements, no assignments.\n"
+        "- The expression must NOT contain '=' (it is a value, not a "
+        "statement).\n"
         "- Comprehensions are allowed.\n"
+        "- Function params are already available; do NOT list them in "
+        "new_inputs. Use their real names directly in the expression.\n"
+        "- Only list variables in new_inputs that are NOT function params "
+        "and NOT already resolved.\n"
+        "- If the expression needs no new variables, return an empty "
+        "new_inputs array.\n"
         "- At most 3 new_inputs.\n"
         "- Every new_input must have: var_name, type, descr.\n"
+        "- var_name is a SUGGESTED readable name; the system may rename it.\n"
+        "- In the expression, refer to each new input by $0, $1, $2 in the "
+        "order they appear in new_inputs. Refer to function params by their "
+        "real names.\n"
         "- Types are plain Python types (e.g. float, str, list[float]).\n"
-        "- If a function parameter already provides a value, reuse its EXACT "
-        "name as the new_input var_name.\n"
-        "- Do not invent variables you do not need.\n"
+        "- Do not invent inputs you do not need.\n"
         "\n"
         "Output STRICT JSON, no prose:\n"
         "{\n"
@@ -156,6 +176,45 @@ def build_user_prompt(spec: dict[str, Any], var: dict[str, str],
     lines.append(f"  type: {var['type']}")
     lines.append(f"  descr: {var['descr']}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# names
+# ---------------------------------------------------------------------------
+
+def sanitize_name(suggested: str, fallback: str) -> str:
+    cleaned = "".join(
+        c if (c.isalnum() or c == "_") else "_" for c in suggested.strip()
+    )
+    if not cleaned or cleaned[0].isdigit():
+        return fallback
+    return cleaned
+
+
+def pick_unique_name(suggested: str, used: set[str], fallback: str) -> str:
+    base = sanitize_name(suggested, fallback)
+    candidate = base
+    i = 1
+    while (candidate in used
+           or keyword.iskeyword(candidate)
+           or candidate in RESERVED_NAMES):
+        candidate = f"{base}_{i}"
+        i += 1
+    used.add(candidate)
+    return candidate
+
+
+def substitute_placeholders(
+    expr: str, names: list[str]
+) -> tuple[str, str | None]:
+    for m in PLACEHOLDER_RE.finditer(expr):
+        idx = int(m.group(1))
+        if idx >= len(names):
+            return expr, (f"expression references ${idx} but only "
+                          f"{len(names)} new_inputs listed")
+    def repl(m: re.Match[str]) -> str:
+        return names[int(m.group(1))]
+    return PLACEHOLDER_RE.sub(repl, expr), None
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +300,12 @@ def validate_step(obj: dict[str, Any]) -> tuple[str, list[dict[str, str]]] | Non
     expr = obj.get("expression")
     if not isinstance(expr, str) or not expr.strip():
         return None
-    if "\n" in expr.strip():
+    expr = expr.strip()
+    if "\n" in expr:
+        return None
+    if expr.startswith("return "):
+        return None
+    if ASSIGN_RE.search(expr):
         return None
     new_inputs = obj.get("new_inputs", [])
     if not isinstance(new_inputs, list):
@@ -259,13 +323,14 @@ def validate_step(obj: dict[str, Any]) -> tuple[str, list[dict[str, str]]] | Non
                    for x in (name, typ, descr)):
             return None
         cleaned.append({"var_name": name, "type": typ, "descr": descr})
-    return expr.strip(), cleaned
+    return expr, cleaned
 
 
 def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
                 ) -> list[dict[str, Any]] | None:
     params: list[dict[str, str]] = spec["params"]  # type: ignore[assignment]
     param_names: set[str] = {p["name"] for p in params}
+    used_names: set[str] = set(param_names) | {"result"}
 
     stack: list[dict[str, str]] = [{
         "name": "result",
@@ -318,15 +383,39 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
             log_abort("invalid step output")
             return None
 
-        expr, new_inputs = parsed
+        expr_raw, new_inputs = parsed
+
+        # assign canonical names for each new input.
+        # if the suggested name matches a function param, keep it verbatim
+        # so it stays a leaf and does not get pushed for resolution.
+        names: list[str] = []
+        for i, ni in enumerate(new_inputs):
+            sug = ni["var_name"]
+            if sug in param_names:
+                canonical = sug
+            else:
+                canonical = pick_unique_name(
+                    sug, used_names, f"v{step_n}_{i}"
+                )
+            names.append(canonical)
+            ni["canonical"] = canonical
+
+        expr, err = substitute_placeholders(expr_raw, names)
+        if err is not None:
+            log_error(err)
+            log_abort("bad placeholder reference")
+            return None
+
         log("  parsed expression:")
-        log(f"      {expr}")
+        log(f"      raw:        {expr_raw}")
+        if expr_raw != expr:
+            log(f"      substituted: {expr}")
         if new_inputs:
             log(f"  new inputs ({len(new_inputs)}):")
-            for ni in new_inputs:
-                marker = " (matches param, leaf)" if ni["var_name"] in param_names \
-                    else ""
-                log(f"      - {ni['var_name']}: {ni['type']}{marker}")
+            for i, ni in enumerate(new_inputs):
+                leaf = " (param, leaf)" if ni["canonical"] in param_names else ""
+                log(f"      ${i} -> {ni['canonical']}  "
+                    f"(suggested '{ni['var_name']}', type={ni['type']}){leaf}")
         else:
             log("  new inputs (0):")
         log("")
@@ -334,7 +423,7 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
         resolved[name] = {
             "type": var["type"],
             "expr": expr,
-            "deps": [ni["var_name"] for ni in new_inputs],
+            "deps": list(names),
         }
         resolved_order.append({"name": name, **resolved[name]})
 
@@ -342,12 +431,13 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
             log_abort(f"exceeded max_lines={args.max_lines}")
             return None
 
-        for ni in reversed(new_inputs):
-            ni_name = ni["var_name"]
-            if ni_name in param_names or ni_name in resolved:
+        for i in range(len(new_inputs) - 1, -1, -1):
+            ni = new_inputs[i]
+            canonical = ni["canonical"]
+            if canonical in param_names or canonical in resolved:
                 continue
             stack.append({
-                "name": ni_name,
+                "name": canonical,
                 "type": ni["type"],
                 "descr": ni["descr"],
             })
@@ -399,7 +489,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--model", required=True, help="path to GGUF model file")
     p.add_argument("--n-ctx", type=int, default=2048)
     p.add_argument("--n-gpu-layers", type=int, default=-1,
-                   help="layers offloaded to GPU; -1 = all (uses iGPU/Metal)")
+                   help="layers offloaded to GPU; -1 = all (iGPU/Metal)")
     p.add_argument("--temperature", type=float, default=0.1)
     p.add_argument("--max-lines", type=int, default=30)
     p.add_argument("--verbose", action="store_true",
@@ -435,7 +525,6 @@ def main() -> None:
     log(f"total resolve time: {total_elapsed:.2f}s")
     log("")
 
-    # sanity: compile it
     try:
         compile(code, "<generated>", "exec")
         log("syntax check: OK")
