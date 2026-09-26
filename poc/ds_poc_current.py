@@ -1,5 +1,5 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 2)
+poc.py — Reverse-resolution codegen POC (simplified, take 4)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value.
@@ -7,6 +7,20 @@ Resolves a stateless Python function backwards from its return value.
 Usage:
     python poc.py --model /path/to/model.gguf              # latest rung
     python poc.py --model /path/to/model.gguf --rung 2     # specific rung
+
+Design notes:
+  - Fallbacks are expressed as inline literals by the model, driven by the
+    spec's prose. There is no structured default_return field. Per-expression
+    fallbacks with *different* values in one chain are a stated non-goal.
+  - Preconditions are the contract: a spec that does not name a fallback is
+    assumed to hold on all valid inputs; a runtime crash on a precondition
+    violation is correct behavior, not a codegen bug.
+  - Examples in the system prompt deliberately use domains that do NOT match
+    any ladder rung, to avoid nearest-neighbor retrieval of a whole example
+    on every step (see take 3 log: Example 3 was a crib for rung 3b and the
+    model retrieved it verbatim at every depth).
+  - Cycle guard in resolve_all aborts fast on self-referential steps instead
+    of letting the loop runaway until max_lines.
 """
 
 from __future__ import annotations
@@ -149,6 +163,15 @@ def build_system_prompt() -> str:
         "not use.\n"
         "5. Each new input has exactly: var_name (suggested readable name), "
         "type (plain Python type), descr (short description).\n"
+        "6. Never introduce raise, try/except, or a Result wrapper. If the "
+        "summary names a fallback value for undefined input, express it as a "
+        "literal inside the expression, e.g. `max($0) if $0 else 0`. If the "
+        "summary names no fallback, assume the precondition holds and emit "
+        "the direct form. Never invent a fallback the summary did not name.\n"
+        "7. If the target's descr reads like a filter or projection of a "
+        "param (e.g. \"positive readings\", \"even numbers from nums\"), "
+        "the expression is a comprehension over that param and new_inputs "
+        "must be []. Do not declare the target's own descr as a new input.\n"
         "\n"
         "EXAMPLES\n"
         "\n"
@@ -159,14 +182,31 @@ def build_system_prompt() -> str:
         '  {"expression": "a + b", "new_inputs": []}\n'
         "\n"
         "Example 2 - target needs one intermediate:\n"
-        "  params: nums: list[float]\n"
-        "  target: result: float = average of positive numbers in nums\n"
+        "  params: values: list[float]\n"
+        "  target: result: float = average of the positive values\n"
         "  output:\n"
         '  {"expression": "sum($0) / len($0)",\n'
         '   "new_inputs": [\n'
         '     {"var_name": "positives", "type": "list[float]",\n'
-        '      "descr": "positive numbers from nums"}\n'
+        '      "descr": "positive values from values"}\n'
         "   ]}\n"
+        "\n"
+        "Example 3 - target needs one intermediate and a named fallback:\n"
+        "  params: readings: list[float]\n"
+        "  target: result: float = highest positive reading, or 0.0 if none\n"
+        "  output:\n"
+        '  {"expression": "max($0) if $0 else 0.0",\n'
+        '   "new_inputs": [\n'
+        '     {"var_name": "positive_readings", "type": "list[float]",\n'
+        '      "descr": "positive readings from readings"}\n'
+        "   ]}\n"
+        "\n"
+        "Example 4 - target is an intermediate whose descr is a filter:\n"
+        "  params: readings: list[float]\n"
+        "  target: positive_readings: list[float] = positive readings\n"
+        "  output:\n"
+        '  {"expression": "[x for x in readings if x > 0]",\n'
+        '   "new_inputs": []}\n'
         "\n"
         "OUTPUT\n"
         "Strict JSON only, no prose, no markdown fences:\n"
@@ -188,10 +228,19 @@ def build_user_prompt(spec: dict[str, Any], var: dict[str, str],
     else:
         lines.append("  (none)")
     lines.append("")
-    lines.append("Now resolve:")
+    is_top = var["name"] == "result"
+    if is_top:
+        lines.append("Now resolve the function's return value:")
+    else:
+        lines.append("Now resolve this intermediate value:")
     lines.append(f"  name: {var['name']}")
     lines.append(f"  type: {var['type']}")
     lines.append(f"  descr: {var['descr']}")
+    if not is_top:
+        lines.append("")
+        lines.append("Its expression must compute this value from the "
+                     "function params. If it can be computed directly "
+                     "from a param, new_inputs must be [].")
     return "\n".join(lines)
 
 
@@ -419,6 +468,18 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
             names.append(canonical)
             ni["canonical"] = canonical
 
+        # cycle guard: a new input whose canonical name equals the current
+        # target, or whose descr matches the current target's descr, means
+        # the model declared the target as its own dependency. Abort fast
+        # instead of running away until max_lines.
+        for ni in new_inputs:
+            if (ni["canonical"] == name
+                    or ni["descr"].strip() == var["descr"].strip()):
+                log_error(f"cycle: step {step_n} declares '{ni['canonical']}' "
+                          f"whose descr matches target '{name}'")
+                log_abort("self-referential step")
+                return None
+
         expr, err = substitute_placeholders(expr_raw, names)
         if err is not None:
             log_error(err)
@@ -489,6 +550,15 @@ def assemble(spec: dict[str, Any], resolved_order: list[dict[str, Any]]) -> str:
 
 # ---------------------------------------------------------------------------
 # spec ladder
+#
+# Rungs 3a and 3b are twins: same target, different contract.
+#   3a — precondition, no fallback in prose. Two-step path preserved.
+#   3b — fallback named in prose. Model inlines the literal.
+# Run them back to back and watch for a leak: 3a must NOT grow an `else`
+# branch just because 3b trained the model to.
+#
+# Non-goal: per-expression fallbacks with *different* values in one chain.
+# Not exercised by any rung; revisit only when a rung forces it.
 # ---------------------------------------------------------------------------
 
 LADDER: list[dict[str, Any]] = [
@@ -512,10 +582,22 @@ LADDER: list[dict[str, Any]] = [
         ],
         "return_type": "float",
     },
-    # rung 3
+    # rung 3a — precondition
+    {
+        "name": "max_even_pre",
+        "descr": "Return the largest even number in nums. "
+                 "Assume nums contains at least one even number.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+        ],
+        "return_type": "int",
+    },
+    # rung 3b — fallback named in prose
     {
         "name": "max_even",
-        "descr": "Return the largest even number in nums.",
+        "descr": "Return the largest even number in nums, or 0 if there "
+                 "are none.",
         "params": [
             {"name": "nums", "type": "list[int]",
              "descr": "list of integers"},
