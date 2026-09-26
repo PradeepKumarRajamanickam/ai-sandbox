@@ -1,5 +1,5 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 4)
+poc.py — Reverse-resolution codegen POC (simplified, take 5)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value.
@@ -15,12 +15,16 @@ Design notes:
   - Preconditions are the contract: a spec that does not name a fallback is
     assumed to hold on all valid inputs; a runtime crash on a precondition
     violation is correct behavior, not a codegen bug.
-  - Examples in the system prompt deliberately use domains that do NOT match
-    any ladder rung, to avoid nearest-neighbor retrieval of a whole example
-    on every step (see take 3 log: Example 3 was a crib for rung 3b and the
-    model retrieved it verbatim at every depth).
+  - The system prompt carries FORMAT examples only, in a string domain that
+    is orthogonal to every ladder rung (all rungs are numeric / list-of-num).
+    Semantic patterns are stated as RULES, not demonstrated as worked outputs,
+    so a spec that resembles a rung cannot be retrieved as an answer.
   - Cycle guard in resolve_all aborts fast on self-referential steps instead
     of letting the loop runaway until max_lines.
+
+If rung 3b step 2 still loops with this prompt, the next move is to require
+new_inputs[].descr to start with a verb (filter / compute / sum) so the model
+has a lexical cue rather than a demonstration. Only build that if needed.
 """
 
 from __future__ import annotations
@@ -150,7 +154,7 @@ def build_system_prompt() -> str:
         "in scope); new_inputs is [].\n"
         "  (b) the expression needs brand-new intermediate values; declare "
         "them in new_inputs and refer to them as $0, $1, $2 in the order "
-        "listed.\n"
+        "listed. A single $N may appear more than once in the expression.\n"
         "\n"
         "RULES\n"
         "1. The expression MUST be valid Python, a single value: no '=', no "
@@ -172,41 +176,27 @@ def build_system_prompt() -> str:
         "param (e.g. \"positive readings\", \"even numbers from nums\"), "
         "the expression is a comprehension over that param and new_inputs "
         "must be []. Do not declare the target's own descr as a new input.\n"
+        "8. The FORMAT examples below illustrate JSON structure only. Do "
+        "not reuse their expressions, variable names, or types. Every "
+        "output must be specific to the target in the user prompt.\n"
         "\n"
-        "EXAMPLES\n"
+        "FORMAT (structure only — do not copy expressions or names)\n"
         "\n"
-        "Example 1 - target uses only params:\n"
-        "  params: a: float, b: float\n"
-        "  target: result: float = sum of a and b\n"
+        "Shape A — expression uses only params:\n"
+        "  params: word: str\n"
+        "  target: result: int = length of word\n"
         "  output:\n"
-        '  {"expression": "a + b", "new_inputs": []}\n'
+        '  {"expression": "len(word)", "new_inputs": []}\n'
         "\n"
-        "Example 2 - target needs one intermediate:\n"
-        "  params: values: list[float]\n"
-        "  target: result: float = average of the positive values\n"
+        "Shape B — expression needs one intermediate, referenced via $0:\n"
+        "  params: text: str\n"
+        "  target: result: int = number of vowel characters in text\n"
         "  output:\n"
-        '  {"expression": "sum($0) / len($0)",\n'
+        '  {"expression": "len($0)",\n'
         '   "new_inputs": [\n'
-        '     {"var_name": "positives", "type": "list[float]",\n'
-        '      "descr": "positive values from values"}\n'
+        '     {"var_name": "vowels", "type": "str",\n'
+        '      "descr": "vowel characters in text"}\n'
         "   ]}\n"
-        "\n"
-        "Example 3 - target needs one intermediate and a named fallback:\n"
-        "  params: readings: list[float]\n"
-        "  target: result: float = highest positive reading, or 0.0 if none\n"
-        "  output:\n"
-        '  {"expression": "max($0) if $0 else 0.0",\n'
-        '   "new_inputs": [\n'
-        '     {"var_name": "positive_readings", "type": "list[float]",\n'
-        '      "descr": "positive readings from readings"}\n'
-        "   ]}\n"
-        "\n"
-        "Example 4 - target is an intermediate whose descr is a filter:\n"
-        "  params: readings: list[float]\n"
-        "  target: positive_readings: list[float] = positive readings\n"
-        "  output:\n"
-        '  {"expression": "[x for x in readings if x > 0]",\n'
-        '   "new_inputs": []}\n'
         "\n"
         "OUTPUT\n"
         "Strict JSON only, no prose, no markdown fences:\n"
