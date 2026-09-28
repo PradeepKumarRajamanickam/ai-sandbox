@@ -1,5 +1,5 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 10)
+poc.py — Reverse-resolution codegen POC (simplified, take 11)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value,
@@ -647,10 +647,8 @@ def _render_rung_block(r: RungResult) -> None:
         log(f" {mark} rung {r.rung}: {r.name}  (no cases)")
         return
 
-    # first case on the rung line, subsequent cases indented
-    head = r.cases[0]
-    log(f" {mark} rung {r.rung}: {r.name}  {head.label(r.name)}")
-    for c in r.cases[1:]:
+    log(f" {mark} rung {r.rung}: {r.name}")
+    for c in r.cases:
         log(f"  - {c.label(r.name)}")
 
 
