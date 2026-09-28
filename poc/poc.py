@@ -1,13 +1,14 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 8)
+poc.py — Reverse-resolution codegen POC (simplified, take 9)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value,
 assembles it, syntax-checks it, and runs its declared test cases.
 
 Usage:
-    python poc.py --model /path/to/model.gguf              # latest rung
-    python poc.py --model /path/to/model.gguf --rung 2     # specific rung
+    python poc.py --model /path/to/model.gguf                    # latest rung
+    python poc.py --model /path/to/model.gguf --rung 2           # specific rung
+    python poc.py --model /path/to/model.gguf --rung all         # every rung
 
 Files:
     poc.py     — this file: loop, assembly, case runner, CLI, user prompt
@@ -26,8 +27,9 @@ Design notes:
     demonstrated, so a spec resembling a rung cannot be retrieved as an
     answer.
   - Cycle guard in resolve_all aborts fast on self-referential steps.
-  - Case runner execs the assembled function against spec["cases"]. An empty
-    cases list means "no automated scoring" — the rung is manual-review only.
+  - Case runner execs the assembled function against spec["cases"].
+  - --rung all: loads the model once, runs every rung in order, continues
+    past failures, prints a summary, exits non-zero if any rung failed.
 """
 
 from __future__ import annotations
@@ -528,8 +530,76 @@ def run_cases(code: str, name: str,
 
 
 # ---------------------------------------------------------------------------
+# run one rung
+# ---------------------------------------------------------------------------
+
+def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> bool:
+    """Run a single rung end to end. Returns True on success (all cases
+    passed, or no cases declared and syntax check passed). Logs its own
+    section headers."""
+    spec = build_spec(rung_n)
+
+    hdr(f"RUNG {rung_n}/{len(LADDER)} — {spec['name']}")
+    log(f"descr:       {spec['descr']}")
+    for p in spec["params"]:  # type: ignore[union-attr]
+        log(f"param:       {p['name']}: {p['type']} — {p['descr']}")
+    log(f"return_type: {spec['return_type']}")
+    log(f"cases:       {len(spec.get('cases', []))}")
+    log("")
+
+    t_all = time.perf_counter()
+    resolved_order = resolve_all(llm, spec, args)
+    resolve_elapsed = time.perf_counter() - t_all
+
+    if resolved_order is None:
+        log(f"resolve time: {resolve_elapsed:.2f}s")
+        return False
+
+    hdr("GENERATED FUNCTION")
+    code = assemble(spec, resolved_order)
+    log(code)
+    log("")
+    log(f"resolve time: {resolve_elapsed:.2f}s")
+    log("")
+
+    try:
+        compile(code, "<generated>", "exec")
+        log("syntax check: OK")
+    except SyntaxError as e:
+        log(f"syntax check: FAILED — {e}")
+        return False
+
+    cases = spec.get("cases", [])
+    if cases:
+        hdr("CASES")
+        passed, total = run_cases(code, spec["name"], cases)
+        hr(SEP_FINAL[0])
+        log(f"cases: {passed}/{total} passed")
+        if passed != total:
+            return False
+
+    return True
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
+
+def parse_rung_arg(raw: str) -> int | str:
+    """Parse --rung. Returns an int, or the string 'all'."""
+    if raw.strip().lower() == "all":
+        return "all"
+    try:
+        n = int(raw)
+    except ValueError:
+        raise SystemExit(
+            f"--rung must be an integer in 1..{len(LADDER)} or 'all', "
+            f"got {raw!r}"
+        )
+    if n < 1 or n > len(LADDER):
+        raise SystemExit(f"--rung must be in 1..{len(LADDER)}, got {n}")
+    return n
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Reverse-resolution codegen POC")
@@ -539,8 +609,8 @@ def parse_args() -> argparse.Namespace:
                    help="layers offloaded to GPU; -1 = all (iGPU/Metal)")
     p.add_argument("--temperature", type=float, default=0.1)
     p.add_argument("--max-lines", type=int, default=30)
-    p.add_argument("--rung", type=int, default=len(LADDER),
-                   help="difficulty-ladder rung to build "
+    p.add_argument("--rung", type=str, default=str(len(LADDER)),
+                   help="rung number (1..N) or 'all' to run every rung "
                         f"(default: {len(LADDER)}, the latest)")
     p.add_argument("--verbose", action="store_true",
                    help="print raw model output")
@@ -549,50 +619,34 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    spec = build_spec(args.rung)
-
-    hdr("SPEC")
-    log(f"rung:        {args.rung} of {len(LADDER)}")
-    log(f"name:        {spec['name']}")
-    log(f"descr:       {spec['descr']}")
-    for p in spec["params"]:  # type: ignore[union-attr]
-        log(f"param:       {p['name']}: {p['type']} — {p['descr']}")
-    log(f"return_type: {spec['return_type']}")
-    log(f"cases:       {len(spec.get('cases', []))}")
-    log("")
+    rung_arg = parse_rung_arg(args.rung)
 
     llm = load_model(args)
 
-    hdr("RESOLVE")
-    t_all = time.perf_counter()
-    resolved_order = resolve_all(llm, spec, args)
-    total_elapsed = time.perf_counter() - t_all
-    if resolved_order is None:
-        sys.exit(1)
+    if rung_arg == "all":
+        hdr(f"LADDER RUN — {len(LADDER)} rungs")
+        t_all = time.perf_counter()
+        results: list[tuple[int, str, bool]] = []
+        for n in range(1, len(LADDER) + 1):
+            spec = build_spec(n)
+            ok = run_one(llm, n, args)
+            results.append((n, spec["name"], ok))
+            log("")
+        total_elapsed = time.perf_counter() - t_all
 
-    hdr("GENERATED FUNCTION")
-    code = assemble(spec, resolved_order)
-    log(code)
-    hr(SEP_FINAL[0])
-    log(f"total resolve time: {total_elapsed:.2f}s")
-    log("")
-
-    try:
-        compile(code, "<generated>", "exec")
-        log("syntax check: OK")
-    except SyntaxError as e:
-        log(f"syntax check: FAILED — {e}")
-        sys.exit(1)
-
-    cases = spec.get("cases", [])
-    if cases:
-        hdr("CASES")
-        passed, total = run_cases(code, spec["name"], cases)
-        hr(SEP_FINAL[0])
-        if passed == total:
-            log(f"cases: {passed}/{total} passed")
-        else:
-            log(f"cases: {passed}/{total} passed")
+        hdr("SUMMARY")
+        for n, name, ok in results:
+            mark = "✓" if ok else "✗"
+            log(f"  {mark} rung {n}: {name}")
+        passed = sum(1 for _, _, ok in results if ok)
+        log("")
+        log(f"{passed}/{len(results)} rungs passed")
+        log(f"total ladder time: {total_elapsed:.2f}s")
+        if passed != len(results):
+            sys.exit(1)
+    else:
+        ok = run_one(llm, rung_arg, args)
+        if not ok:
             sys.exit(1)
 
 
