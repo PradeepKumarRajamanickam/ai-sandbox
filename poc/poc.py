@@ -1,5 +1,5 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 9)
+poc.py — Reverse-resolution codegen POC (simplified, take 10)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value,
@@ -29,7 +29,8 @@ Design notes:
   - Cycle guard in resolve_all aborts fast on self-referential steps.
   - Case runner execs the assembled function against spec["cases"].
   - --rung all: loads the model once, runs every rung in order, continues
-    past failures, prints a summary, exits non-zero if any rung failed.
+    past failures, prints a summary with per-case results, exits non-zero
+    if any rung failed.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ import keyword
 import re
 import sys
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from llama_cpp import Llama
@@ -63,6 +65,38 @@ RESERVED_NAMES: set[str] = {
     "range", "enumerate", "sorted", "reversed", "any", "all", "print",
     "round", "pow", "divmod",
 }
+
+
+# ---------------------------------------------------------------------------
+# result records (used by --rung all summary)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class CaseResult:
+    args: tuple[Any, ...]
+    expected: Any
+    passed: bool
+    got: Any = None
+    exc_name: str | None = None
+    exc_msg: str | None = None
+
+    def label(self, fname: str) -> str:
+        call = f"{fname}({_fmt_args(self.args)})"
+        if self.exc_name:
+            return f"✗ {call} raised {self.exc_name}: {self.exc_msg}"
+        if self.passed:
+            return f"✓ {call} == {self.expected!r}"
+        return f"✗ {call} == {self.got!r}, expected {self.expected!r}"
+
+
+@dataclass
+class RungResult:
+    rung: int
+    name: str
+    ok: bool
+    stage: str = "done"           # 'resolve' | 'syntax' | 'cases' | 'done'
+    message: str = ""             # failure detail for non-case stages
+    cases: list[CaseResult] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -493,50 +527,54 @@ def _fmt_args(args: tuple[Any, ...]) -> str:
 
 
 def run_cases(code: str, name: str,
-              cases: list[tuple[tuple[Any, ...], Any]]) -> tuple[int, int]:
+              cases: list[tuple[tuple[Any, ...], Any]]
+              ) -> list[CaseResult]:
     """exec the assembled code, call the function once per case, compare.
-    Returns (passed, total). Assumes callers have already run a syntax check;
-    syntax failures here are reported as case failures, not raised."""
+    Logs each case inline. Returns the list of CaseResult (empty if cases
+    is empty; a single-element list with exc set if exec itself failed)."""
     if not cases:
-        return 0, 0
+        return []
 
     ns: dict[str, Any] = {}
     try:
         exec(code, ns)
     except Exception as e:
         log_error(f"exec failed: {type(e).__name__}: {e}")
-        return 0, len(cases)
+        # synthesize a single failing result so the summary reflects it
+        return [CaseResult(args=(), expected=None, passed=False,
+                           exc_name=type(e).__name__, exc_msg=str(e))]
 
     fn = ns.get(name)
     if fn is None:
         log_error(f"function '{name}' not found after exec")
-        return 0, len(cases)
+        return [CaseResult(args=(), expected=None, passed=False,
+                           exc_name="NameError",
+                           exc_msg=f"function '{name}' not found")]
 
-    passed = 0
+    results: list[CaseResult] = []
     for args, expected in cases:
         try:
             got = fn(*args)
         except Exception as e:
-            log(f"  ✗ {name}({_fmt_args(args)}) "
-                f"raised {type(e).__name__}: {e}")
+            cr = CaseResult(args=args, expected=expected, passed=False,
+                            exc_name=type(e).__name__, exc_msg=str(e))
+            log(f"  {cr.label(name)}")
+            results.append(cr)
             continue
-        if _eq(got, expected):
-            log(f"  ✓ {name}({_fmt_args(args)}) == {expected!r}")
-            passed += 1
-        else:
-            log(f"  ✗ {name}({_fmt_args(args)}) == {got!r}, "
-                f"expected {expected!r}")
-    return passed, len(cases)
+        ok = _eq(got, expected)
+        cr = CaseResult(args=args, expected=expected, passed=ok, got=got)
+        log(f"  {cr.label(name)}")
+        results.append(cr)
+    return results
 
 
 # ---------------------------------------------------------------------------
 # run one rung
 # ---------------------------------------------------------------------------
 
-def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> bool:
-    """Run a single rung end to end. Returns True on success (all cases
-    passed, or no cases declared and syntax check passed). Logs its own
-    section headers."""
+def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> RungResult:
+    """Run a single rung end to end. Returns a RungResult. Never raises;
+    failures are encoded in the result's stage/message/cases fields."""
     spec = build_spec(rung_n)
 
     hdr(f"RUNG {rung_n}/{len(LADDER)} — {spec['name']}")
@@ -553,7 +591,9 @@ def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> bool:
 
     if resolved_order is None:
         log(f"resolve time: {resolve_elapsed:.2f}s")
-        return False
+        return RungResult(rung=rung_n, name=spec["name"], ok=False,
+                          stage="resolve",
+                          message="resolve failed (see log above)")
 
     hdr("GENERATED FUNCTION")
     code = assemble(spec, resolved_order)
@@ -567,18 +607,57 @@ def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> bool:
         log("syntax check: OK")
     except SyntaxError as e:
         log(f"syntax check: FAILED — {e}")
-        return False
+        return RungResult(rung=rung_n, name=spec["name"], ok=False,
+                          stage="syntax", message=str(e))
 
     cases = spec.get("cases", [])
-    if cases:
-        hdr("CASES")
-        passed, total = run_cases(code, spec["name"], cases)
-        hr(SEP_FINAL[0])
-        log(f"cases: {passed}/{total} passed")
-        if passed != total:
-            return False
+    if not cases:
+        return RungResult(rung=rung_n, name=spec["name"], ok=True,
+                          stage="done")
 
-    return True
+    hdr("CASES")
+    case_results = run_cases(code, spec["name"], cases)
+    passed = sum(1 for c in case_results if c.passed)
+    total = len(case_results)
+    hr(SEP_FINAL[0])
+    log(f"cases: {passed}/{total} passed")
+
+    return RungResult(
+        rung=rung_n, name=spec["name"], ok=(passed == total),
+        stage="cases", cases=case_results,
+    )
+
+
+# ---------------------------------------------------------------------------
+# summary rendering
+# ---------------------------------------------------------------------------
+
+def _render_rung_block(r: RungResult) -> None:
+    mark = "✓" if r.ok else "✗"
+
+    if r.stage == "resolve":
+        log(f" {mark} rung {r.rung}: {r.name}  (failed at resolve)")
+        return
+    if r.stage == "syntax":
+        log(f" {mark} rung {r.rung}: {r.name}  (syntax error: {r.message})")
+        return
+
+    if not r.cases:
+        # passed but no cases declared — manual-review rung
+        log(f" {mark} rung {r.rung}: {r.name}  (no cases)")
+        return
+
+    # first case on the rung line, subsequent cases indented
+    head = r.cases[0]
+    log(f" {mark} rung {r.rung}: {r.name}  {head.label(r.name)}")
+    for c in r.cases[1:]:
+        log(f"  - {c.label(r.name)}")
+
+
+def render_summary(results: list[RungResult]) -> None:
+    hdr("SUMMARY")
+    for r in results:
+        _render_rung_block(r)
 
 
 # ---------------------------------------------------------------------------
@@ -626,27 +705,22 @@ def main() -> None:
     if rung_arg == "all":
         hdr(f"LADDER RUN — {len(LADDER)} rungs")
         t_all = time.perf_counter()
-        results: list[tuple[int, str, bool]] = []
+        results: list[RungResult] = []
         for n in range(1, len(LADDER) + 1):
-            spec = build_spec(n)
-            ok = run_one(llm, n, args)
-            results.append((n, spec["name"], ok))
+            results.append(run_one(llm, n, args))
             log("")
         total_elapsed = time.perf_counter() - t_all
 
-        hdr("SUMMARY")
-        for n, name, ok in results:
-            mark = "✓" if ok else "✗"
-            log(f"  {mark} rung {n}: {name}")
-        passed = sum(1 for _, _, ok in results if ok)
+        render_summary(results)
+        passed = sum(1 for r in results if r.ok)
         log("")
         log(f"{passed}/{len(results)} rungs passed")
         log(f"total ladder time: {total_elapsed:.2f}s")
         if passed != len(results):
             sys.exit(1)
     else:
-        ok = run_one(llm, rung_arg, args)
-        if not ok:
+        result = run_one(llm, rung_arg, args)
+        if not result.ok:
             sys.exit(1)
 
 
