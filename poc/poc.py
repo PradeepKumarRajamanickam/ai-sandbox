@@ -1,15 +1,16 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 7)
+poc.py — Reverse-resolution codegen POC (simplified, take 8)
 
 Single-file, plain functions, statically typed.
-Resolves a stateless Python function backwards from its return value.
+Resolves a stateless Python function backwards from its return value,
+assembles it, syntax-checks it, and runs its declared test cases.
 
 Usage:
     python poc.py --model /path/to/model.gguf              # latest rung
     python poc.py --model /path/to/model.gguf --rung 2     # specific rung
 
 Files:
-    poc.py     — this file: loop, assembly, CLI, user-prompt builder
+    poc.py     — this file: loop, assembly, case runner, CLI, user prompt
     ladder.py  — difficulty-ladder specs + build_spec()
     prompts.py — SYSTEM_PROMPT constant (static system prompt)
 
@@ -25,6 +26,8 @@ Design notes:
     demonstrated, so a spec resembling a rung cannot be retrieved as an
     answer.
   - Cycle guard in resolve_all aborts fast on self-referential steps.
+  - Case runner execs the assembled function against spec["cases"]. An empty
+    cases list means "no automated scoring" — the rung is manual-review only.
 """
 
 from __future__ import annotations
@@ -472,6 +475,59 @@ def assemble(spec: dict[str, Any], resolved_order: list[dict[str, Any]]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# case runner
+# ---------------------------------------------------------------------------
+
+def _eq(got: Any, expected: Any, tol: float = 1e-9) -> bool:
+    """Value equality with a float tolerance. Lists/tuples compare elementwise
+    via ==; only scalar float pairs get the tolerance."""
+    if isinstance(got, float) and isinstance(expected, float):
+        return abs(got - expected) < tol
+    return got == expected
+
+
+def _fmt_args(args: tuple[Any, ...]) -> str:
+    return ", ".join(repr(a) for a in args)
+
+
+def run_cases(code: str, name: str,
+              cases: list[tuple[tuple[Any, ...], Any]]) -> tuple[int, int]:
+    """exec the assembled code, call the function once per case, compare.
+    Returns (passed, total). Assumes callers have already run a syntax check;
+    syntax failures here are reported as case failures, not raised."""
+    if not cases:
+        return 0, 0
+
+    ns: dict[str, Any] = {}
+    try:
+        exec(code, ns)
+    except Exception as e:
+        log_error(f"exec failed: {type(e).__name__}: {e}")
+        return 0, len(cases)
+
+    fn = ns.get(name)
+    if fn is None:
+        log_error(f"function '{name}' not found after exec")
+        return 0, len(cases)
+
+    passed = 0
+    for args, expected in cases:
+        try:
+            got = fn(*args)
+        except Exception as e:
+            log(f"  ✗ {name}({_fmt_args(args)}) "
+                f"raised {type(e).__name__}: {e}")
+            continue
+        if _eq(got, expected):
+            log(f"  ✓ {name}({_fmt_args(args)}) == {expected!r}")
+            passed += 1
+        else:
+            log(f"  ✗ {name}({_fmt_args(args)}) == {got!r}, "
+                f"expected {expected!r}")
+    return passed, len(cases)
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 
@@ -502,6 +558,7 @@ def main() -> None:
     for p in spec["params"]:  # type: ignore[union-attr]
         log(f"param:       {p['name']}: {p['type']} — {p['descr']}")
     log(f"return_type: {spec['return_type']}")
+    log(f"cases:       {len(spec.get('cases', []))}")
     log("")
 
     llm = load_model(args)
@@ -526,6 +583,17 @@ def main() -> None:
     except SyntaxError as e:
         log(f"syntax check: FAILED — {e}")
         sys.exit(1)
+
+    cases = spec.get("cases", [])
+    if cases:
+        hdr("CASES")
+        passed, total = run_cases(code, spec["name"], cases)
+        hr(SEP_FINAL[0])
+        if passed == total:
+            log(f"cases: {passed}/{total} passed")
+        else:
+            log(f"cases: {passed}/{total} passed")
+            sys.exit(1)
 
 
 if __name__ == "__main__":
