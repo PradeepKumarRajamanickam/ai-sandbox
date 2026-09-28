@@ -1,5 +1,5 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 11)
+poc.py — Reverse-resolution codegen POC (simplified, take 12)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value,
@@ -21,7 +21,9 @@ Design notes:
     fallbacks with *different* values in one chain are a stated non-goal.
   - Preconditions are the contract: a spec that does not name a fallback is
     assumed to hold on all valid inputs; a runtime crash on a precondition
-    violation is correct behavior, not a codegen bug.
+    violation is correct behavior, not a codegen bug. A case whose expected
+    value is an exception class (e.g. ZeroDivisionError) asserts that the
+    call raises it — the runner recognizes this.
   - The system prompt carries FORMAT examples only, in a string domain that
     is orthogonal to every ladder rung. Semantic patterns are RULES, not
     demonstrated, so a spec resembling a rung cannot be retrieved as an
@@ -82,6 +84,16 @@ class CaseResult:
 
     def label(self, fname: str) -> str:
         call = f"{fname}({_fmt_args(self.args)})"
+        expects_exc = (isinstance(self.expected, type)
+                       and issubclass(self.expected, BaseException))
+        if expects_exc:
+            if self.passed:
+                return f"✓ {call} raised {self.expected.__name__}"
+            if self.exc_name:
+                return (f"✗ {call} raised {self.exc_name}, "
+                        f"expected {self.expected.__name__}")
+            return (f"✗ {call} == {self.got!r}, "
+                    f"expected raise {self.expected.__name__}")
         if self.exc_name:
             return f"✗ {call} raised {self.exc_name}: {self.exc_msg}"
         if self.passed:
@@ -526,10 +538,15 @@ def _fmt_args(args: tuple[Any, ...]) -> str:
     return ", ".join(repr(a) for a in args)
 
 
+def _is_exc_class(x: Any) -> bool:
+    return isinstance(x, type) and issubclass(x, BaseException)
+
+
 def run_cases(code: str, name: str,
               cases: list[tuple[tuple[Any, ...], Any]]
               ) -> list[CaseResult]:
     """exec the assembled code, call the function once per case, compare.
+    `expected` may be a value (compare) or an exception class (expect raise).
     Logs each case inline. Returns the list of CaseResult (empty if cases
     is empty; a single-element list with exc set if exec itself failed)."""
     if not cases:
@@ -540,7 +557,6 @@ def run_cases(code: str, name: str,
         exec(code, ns)
     except Exception as e:
         log_error(f"exec failed: {type(e).__name__}: {e}")
-        # synthesize a single failing result so the summary reflects it
         return [CaseResult(args=(), expected=None, passed=False,
                            exc_name=type(e).__name__, exc_msg=str(e))]
 
@@ -553,11 +569,19 @@ def run_cases(code: str, name: str,
 
     results: list[CaseResult] = []
     for args, expected in cases:
+        expects_exc = _is_exc_class(expected)
         try:
             got = fn(*args)
         except Exception as e:
-            cr = CaseResult(args=args, expected=expected, passed=False,
+            passed = expects_exc and isinstance(e, expected)
+            cr = CaseResult(args=args, expected=expected, passed=passed,
                             exc_name=type(e).__name__, exc_msg=str(e))
+            log(f"  {cr.label(name)}")
+            results.append(cr)
+            continue
+        if expects_exc:
+            cr = CaseResult(args=args, expected=expected,
+                            passed=False, got=got)
             log(f"  {cr.label(name)}")
             results.append(cr)
             continue
@@ -643,7 +667,6 @@ def _render_rung_block(r: RungResult) -> None:
         return
 
     if not r.cases:
-        # passed but no cases declared — manual-review rung
         log(f" {mark} rung {r.rung}: {r.name}  (no cases)")
         return
 

@@ -5,18 +5,19 @@ Each rung is a spec dict: name, descr, params, return_type, cases. The rungs
 are ordered by which mechanism of the resolve loop they stress next, not by
 human-perceived difficulty.
 
-`cases` is a list of (args_tuple, expected_result). The runner in poc.py
-execs the assembled function and calls it with each case. An empty `cases`
-list means "no automated scoring" — the rung is manual-review only.
+`cases` is a list of (args_tuple, expected). `expected` is either a value to
+compare against, or an exception class (e.g. ZeroDivisionError) meaning the
+call is expected to raise that exception. The runner in poc.py handles both.
 
 Climb one rung at a time; don't skip. If rung N fails, the cause is rung N's
 mechanism, not something carried from rung N-1 — that's the whole point.
 
-Guard shapes covered so far:
-  - truthiness on a collection    (rungs 3a, 3b)
-  - precondition                  (rung 3a)
-  - falsy-scalar trap             (rung 5)
-  - explicit division-by-zero     (rung 6)
+Guard / fallback shapes covered:
+  - precondition                          (rungs 3a, 7)
+  - fallback via truthiness (collection)  (rung 3b)
+  - fallback via truthiness (scalar trap) (rung 4)
+  - fallback via inferred condition       (rungs 5, 6)
+  - precondition at a division site       (rung 7)
 
 Still untested: deep chain (3–4 levels), name-reuse / type-conflict.
 
@@ -117,15 +118,14 @@ LADDER: list[dict[str, Any]] = [
             (([],), -1),
         ],
     },
-    # rung 5 — explicit division-by-zero guard.
-    # The failure site is `a / b` when b == 0. The trap is guarding on the
-    # wrong variable: `a / b if a else 0.0` looks plausible but raises on
-    # (1.0, 0.0). The case `((1.0, 0.0), 0.0)` is the one that catches it.
-    # The case `((0.0, 5.0), 0.0)` verifies the correct guard doesn't
-    # misfire on a legitimately-zero numerator.
+    # rung 5 — inferred condition at a division site.
+    # Spec names the fallback ("0.0") but not the condition. Model has to
+    # infer that "undefined" means b == 0 and guard on b, not on a or on
+    # the result. A guard on `a` (e.g. `a / b if a else 0.0`) raises on
+    # (1.0, 0.0).
     {
         "name": "safe_divide",
-        "descr": "Return a / b, or 0.0 if b is zero.",
+        "descr": "Return a / b, or 0.0 if the division is undefined.",
         "params": [
             {"name": "a", "type": "float", "descr": "numerator"},
             {"name": "b", "type": "float", "descr": "denominator"},
@@ -133,9 +133,54 @@ LADDER: list[dict[str, Any]] = [
         "return_type": "float",
         "cases": [
             ((6.0, 2.0), 3.0),
-            ((1.0, 0.0), 0.0),      # the trap
+            ((1.0, 0.0), 0.0),      # trap: must raise → guard on b
             ((0.0, 5.0), 0.0),      # legit zero numerator
             ((-6.0, 2.0), -3.0),
+        ],
+    },
+    # rung 6 — wrong-collection guard trap.
+    # The failure site is `positives / len(nums)`. The guard must be on
+    # `nums` (the divisor's collection), not on `positives` (a nearby
+    # filtered list). The case ([-1.0, -2.0],) discriminates: zero
+    # positives but len(nums) == 2, so 0/2 == 0.0 is a valid answer,
+    # not the fallback. A model that guards on `positives` returns -1.0
+    # and fails. Fallback value -1.0 is chosen so it cannot coincide
+    # with a legitimate output.
+    {
+        "name": "positive_fraction",
+        "descr": "Return the fraction of numbers in nums that are "
+                 "positive, or -1.0 if the fraction is undefined.",
+        "params": [
+            {"name": "nums", "type": "list[float]",
+             "descr": "list of numbers"},
+        ],
+        "return_type": "float",
+        "cases": [
+            (([1.0, 2.0, -1.0],), 2/3),
+            (([-1.0, -2.0],), 0.0),         # trap: valid 0/2, not fallback
+            (([1.0, -1.0, -2.0, -3.0],), 0.25),
+            (([],), -1.0),                   # undefined: 0/0
+        ],
+    },
+    # rung 7 — precondition discipline at a division site.
+    # Spec has no fallback, so rule 6 says: assume precondition, emit
+    # direct form. Correct behavior on precondition violation is a crash.
+    # Rule-6 leakage from rungs 5/6 shows up here as an added guard, which
+    # would return a value instead of raising and fail the (1, 2, 3) case.
+    {
+        "name": "ratio_positive_to_negative",
+        "descr": "Return the ratio of the count of positive numbers to "
+                 "the count of negative numbers in nums. Assume nums "
+                 "contains at least one negative number.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+        ],
+        "return_type": "float",
+        "cases": [
+            (([1, -1],), 1.0),
+            (([1, 2, -1, -2, -3],), 2/3),
+            (([1, 2, 3],), ZeroDivisionError),   # precondition violated
         ],
     },
 ]
