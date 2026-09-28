@@ -1,5 +1,5 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 5)
+poc.py — Reverse-resolution codegen POC (simplified, take 7)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value.
@@ -7,6 +7,11 @@ Resolves a stateless Python function backwards from its return value.
 Usage:
     python poc.py --model /path/to/model.gguf              # latest rung
     python poc.py --model /path/to/model.gguf --rung 2     # specific rung
+
+Files:
+    poc.py     — this file: loop, assembly, CLI, user-prompt builder
+    ladder.py  — difficulty-ladder specs + build_spec()
+    prompts.py — SYSTEM_PROMPT constant (static system prompt)
 
 Design notes:
   - Fallbacks are expressed as inline literals by the model, driven by the
@@ -16,15 +21,10 @@ Design notes:
     assumed to hold on all valid inputs; a runtime crash on a precondition
     violation is correct behavior, not a codegen bug.
   - The system prompt carries FORMAT examples only, in a string domain that
-    is orthogonal to every ladder rung (all rungs are numeric / list-of-num).
-    Semantic patterns are stated as RULES, not demonstrated as worked outputs,
-    so a spec that resembles a rung cannot be retrieved as an answer.
-  - Cycle guard in resolve_all aborts fast on self-referential steps instead
-    of letting the loop runaway until max_lines.
-
-If rung 3b step 2 still loops with this prompt, the next move is to require
-new_inputs[].descr to start with a verb (filter / compute / sum) so the model
-has a lexical cue rather than a demonstration. Only build that if needed.
+    is orthogonal to every ladder rung. Semantic patterns are RULES, not
+    demonstrated, so a spec resembling a rung cannot be retrieved as an
+    answer.
+  - Cycle guard in resolve_all aborts fast on self-referential steps.
 """
 
 from __future__ import annotations
@@ -38,6 +38,9 @@ import time
 from typing import Any
 
 from llama_cpp import Llama
+
+from ladder import LADDER, build_spec
+from prompts import SYSTEM_PROMPT
 
 
 # ---------------------------------------------------------------------------
@@ -131,78 +134,8 @@ def log_abort(msg: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# prompts
+# user prompt (dynamic, per-step interpolation)
 # ---------------------------------------------------------------------------
-
-def build_system_prompt() -> str:
-    return (
-        "ROLE\n"
-        "You resolve ONE target value at a time for a Python function, "
-        "working backwards from the return value.\n"
-        "\n"
-        "CONTEXT\n"
-        "You are given the function's name, summary, and return type; its "
-        "params (already in scope); and the target variable you must compute "
-        "now. Each target is resolved independently: if the target needs an "
-        "intermediate value, you declare it as a new input and it will be "
-        "resolved in its own later step.\n"
-        "\n"
-        "TASK\n"
-        "Express the target as ONE Python expression.\n"
-        "Two shapes are possible:\n"
-        "  (a) the expression uses only function params (and names already "
-        "in scope); new_inputs is [].\n"
-        "  (b) the expression needs brand-new intermediate values; declare "
-        "them in new_inputs and refer to them as $0, $1, $2 in the order "
-        "listed. A single $N may appear more than once in the expression.\n"
-        "\n"
-        "RULES\n"
-        "1. The expression MUST be valid Python, a single value: no '=', no "
-        "'return', no statements. Comprehensions are allowed.\n"
-        "2. Function params are IN SCOPE. Refer to them by their real names. "
-        "Never redeclare a param in new_inputs.\n"
-        "3. new_inputs is ONLY for brand-new intermediates that are neither "
-        "params nor already in scope. If none are needed, return [].\n"
-        "4. At most 3 new_inputs. Do not declare inputs the expression does "
-        "not use.\n"
-        "5. Each new input has exactly: var_name (suggested readable name), "
-        "type (plain Python type), descr (short description).\n"
-        "6. Never introduce raise, try/except, or a Result wrapper. If the "
-        "summary names a fallback value for undefined input, express it as a "
-        "literal inside the expression, e.g. `max($0) if $0 else 0`. If the "
-        "summary names no fallback, assume the precondition holds and emit "
-        "the direct form. Never invent a fallback the summary did not name.\n"
-        "7. If the target's descr reads like a filter or projection of a "
-        "param (e.g. \"positive readings\", \"even numbers from nums\"), "
-        "the expression is a comprehension over that param and new_inputs "
-        "must be []. Do not declare the target's own descr as a new input.\n"
-        "8. The FORMAT examples below illustrate JSON structure only. Do "
-        "not reuse their expressions, variable names, or types. Every "
-        "output must be specific to the target in the user prompt.\n"
-        "\n"
-        "FORMAT (structure only — do not copy expressions or names)\n"
-        "\n"
-        "Shape A — expression uses only params:\n"
-        "  params: word: str\n"
-        "  target: result: int = length of word\n"
-        "  output:\n"
-        '  {"expression": "len(word)", "new_inputs": []}\n'
-        "\n"
-        "Shape B — expression needs one intermediate, referenced via $0:\n"
-        "  params: text: str\n"
-        "  target: result: int = number of vowel characters in text\n"
-        "  output:\n"
-        '  {"expression": "len($0)",\n'
-        '   "new_inputs": [\n'
-        '     {"var_name": "vowels", "type": "str",\n'
-        '      "descr": "vowel characters in text"}\n'
-        "   ]}\n"
-        "\n"
-        "OUTPUT\n"
-        "Strict JSON only, no prose, no markdown fences:\n"
-        '{"expression": "...", "new_inputs": []}\n'
-    )
-
 
 def build_user_prompt(spec: dict[str, Any], var: dict[str, str],
                       params: list[dict[str, str]]) -> str:
@@ -395,7 +328,7 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
     }]
     resolved: dict[str, dict[str, Any]] = {}
     resolved_order: list[dict[str, Any]] = []
-    system = build_system_prompt()
+    system = SYSTEM_PROMPT
     step_n = 0
 
     while stack:
@@ -536,73 +469,6 @@ def assemble(spec: dict[str, Any], resolved_order: list[dict[str, Any]]) -> str:
             lines.append(f"    {entry['name']} = {entry['expr']}")
         lines.append("    return result")
     return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# spec ladder
-#
-# Rungs 3a and 3b are twins: same target, different contract.
-#   3a — precondition, no fallback in prose. Two-step path preserved.
-#   3b — fallback named in prose. Model inlines the literal.
-# Run them back to back and watch for a leak: 3a must NOT grow an `else`
-# branch just because 3b trained the model to.
-#
-# Non-goal: per-expression fallbacks with *different* values in one chain.
-# Not exercised by any rung; revisit only when a rung forces it.
-# ---------------------------------------------------------------------------
-
-LADDER: list[dict[str, Any]] = [
-    # rung 1
-    {
-        "name": "add",
-        "descr": "Return the sum of two numbers.",
-        "params": [
-            {"name": "a", "type": "float", "descr": "first number"},
-            {"name": "b", "type": "float", "descr": "second number"},
-        ],
-        "return_type": "float",
-    },
-    # rung 2
-    {
-        "name": "average_positive",
-        "descr": "Return the average of the positive numbers in nums.",
-        "params": [
-            {"name": "nums", "type": "list[float]",
-             "descr": "list of numbers"},
-        ],
-        "return_type": "float",
-    },
-    # rung 3a — precondition
-    {
-        "name": "max_even_pre",
-        "descr": "Return the largest even number in nums. "
-                 "Assume nums contains at least one even number.",
-        "params": [
-            {"name": "nums", "type": "list[int]",
-             "descr": "list of integers"},
-        ],
-        "return_type": "int",
-    },
-    # rung 3b — fallback named in prose
-    {
-        "name": "max_even",
-        "descr": "Return the largest even number in nums, or 0 if there "
-                 "are none.",
-        "params": [
-            {"name": "nums", "type": "list[int]",
-             "descr": "list of integers"},
-        ],
-        "return_type": "int",
-    },
-]
-
-
-def build_spec(rung: int | None = None) -> dict[str, Any]:
-    if rung is None:
-        rung = len(LADDER)
-    if rung < 1 or rung > len(LADDER):
-        raise SystemExit(f"--rung must be in 1..{len(LADDER)}")
-    return LADDER[rung - 1]
 
 
 # ---------------------------------------------------------------------------
