@@ -12,6 +12,14 @@ list means "no automated scoring" — the rung is manual-review only.
 Climb one rung at a time; don't skip. If rung N fails, the cause is rung N's
 mechanism, not something carried from rung N-1 — that's the whole point.
 
+Guard shapes covered so far:
+  - truthiness on a collection    (rungs 3a, 3b)
+  - precondition                  (rung 3a)
+  - falsy-scalar trap             (rung 5)
+  - explicit division-by-zero     (rung 6)
+
+Still untested: deep chain (3–4 levels), name-reuse / type-conflict.
+
 Non-goal: per-expression fallbacks with *different* values in one chain.
 Not exercised by any rung; revisit only when a rung forces it.
 """
@@ -93,7 +101,6 @@ LADDER: list[dict[str, Any]] = [
     # guards on it. A wrong decomposition computes sum(odds) first and
     # guards on the sum, which is falsy when the sum is legitimately 0
     # (e.g. nums = [1, -1]) and returns the fallback instead of 0.
-    # Only scorable with the case runner; that's why this rung exists now.
     {
         "name": "sum_odds_or_neg_one",
         "descr": "Return the sum of the odd numbers in nums, or -1 if "
@@ -108,6 +115,27 @@ LADDER: list[dict[str, Any]] = [
             (([2, 4],), -1),
             (([1, -1],), 0),        # the trap: legitimate sum is 0
             (([],), -1),
+        ],
+    },
+    # rung 5 — explicit division-by-zero guard.
+    # The failure site is `a / b` when b == 0. The trap is guarding on the
+    # wrong variable: `a / b if a else 0.0` looks plausible but raises on
+    # (1.0, 0.0). The case `((1.0, 0.0), 0.0)` is the one that catches it.
+    # The case `((0.0, 5.0), 0.0)` verifies the correct guard doesn't
+    # misfire on a legitimately-zero numerator.
+    {
+        "name": "safe_divide",
+        "descr": "Return a / b, or 0.0 if b is zero.",
+        "params": [
+            {"name": "a", "type": "float", "descr": "numerator"},
+            {"name": "b", "type": "float", "descr": "denominator"},
+        ],
+        "return_type": "float",
+        "cases": [
+            ((6.0, 2.0), 3.0),
+            ((1.0, 0.0), 0.0),      # the trap
+            ((0.0, 5.0), 0.0),      # legit zero numerator
+            ((-6.0, 2.0), -3.0),
         ],
     },
 ]
