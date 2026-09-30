@@ -12,34 +12,51 @@ call is expected to raise that exception. The runner in poc.py handles both.
 Climb one rung at a time; don't skip. If rung N fails, the cause is rung N's
 mechanism, not something carried from rung N-1 — that's the whole point.
 
-Guard policy: scalar steps ALWAYS guard. When the spec names a fallback
-value, that value is used. When the spec names no fallback, a neutral
-default is used: 0 for int return, 0.0 for float. Guards are on the
-denominator (for division) or on the collection being empty (for
-aggregates). No rung expects a ZeroDivisionError anymore — the guard
-prevents it.
+Guard policy: scalar steps guard unless the summary contains "Assume".
+  - Summary names a fallback value   -> guard, use that value.
+  - Summary says "Assume ..."        -> precondition holds on valid inputs;
+                                        emit direct form, let invalid inputs
+                                        raise (the runner asserts the raise).
+  - Neither                          -> guard with type default (0 / 0.0).
+
+Guards are on the denominator (for division) or on the collection being
+empty (for aggregates).
 
 Guard / fallback shapes covered:
   - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11)
-  - fallback defaulted (spec names none)    (rungs 3, 8, 9)
+  - fallback defaulted: "Neither" branch    (rungs 9, 12)
+  - precondition via "Assume", no guard     (rungs 3, 8)
   - guard on denominator                    (rungs 6, 7, 8, 9)
-  - guard on collection being empty         (rungs 3, 4, 5, 10, 11)
+  - guard on collection being empty         (rungs 3, 4, 5, 10, 11, 12)
   - falsy-scalar trap (sum)                 (rung 5)
-  - falsy-scalar trap (max, min)            (rungs 10, 11)
+  - falsy-scalar trap (max, min)            (rungs 10, 11; added
+                                              speculatively, both passed
+                                              first try — kept as
+                                              regression coverage for
+                                              operator-agnostic guard)
   - wrong-collection trap                   (rung 7)
+  - "Neither" branch, int return            (rung 12; added speculatively,
+                                              passed first try — kept as
+                                              regression coverage)
 
-Rungs 8 and 9 are twins. Same target, same cases. Rung 8 has an explicit
-"Assume ..." sentence; rung 9 has nothing. Under the always-guard policy
-the two produce the same shape.
+Rungs 8 and 9 are twins. Same target, same cases, and the ONLY difference
+is one sentence: rung 8 says "Assume nums contains at least one negative
+number", rung 9 says nothing. Under the guard policy this yields two
+different correct behaviors on the (1, 2, 3) case:
+  - rung 8: precondition stated, no guard emitted, ZeroDivisionError raised.
+  - rung 9: no precondition stated, guard emitted, 0.0 returned.
+The pair tests whether the model reads "Assume" as a no-guard signal.
 
 Rungs 10 and 11 are parallel to rung 5. Rung 5 tests the falsy-scalar trap
-on sum(odds); rungs 10 and 11 test it on max and min. The traps differ in
-what wrong form the model is likeliest to reach for. For sum, the wrong
+on sum(odds); rungs 10 and 11 test it on max and min. For sum, the wrong
 form is `sum($0) if sum($0) else -1` (guarding on the wrong name). For
 max/min, the wrong form is usually `max($0) or 0` — the `or` idiom, which
-collapses falsy-but-valid results (0, 0.0, negative zero) into the
-fallback. The discriminating cases are the ones where the true result is
-falsy.
+collapses falsy-but-valid results (0) into the fallback. Both max/min
+rungs passed on first try, so they are kept as regression coverage.
+
+Rung 12 covers the int-typed "Neither" branch (rung 9 is the float one)
+and exercises a guard on a bare param (`max(nums) if nums else 0`),
+which is a code shape rung 9 doesn't reach because its guard is on $1.
 
 Still untested: deep chain (3–4 levels), name-reuse / type-conflict,
 str-indexing guard, dict-key guard.
@@ -82,7 +99,9 @@ LADDER: list[dict[str, Any]] = [
             (([5.0],), 5.0),
         ],
     },
-    # rung 3 — no fallback named in prose; always-guard supplies default.
+    # rung 3 — "Assume" clause, no fallback. No guard on the aggregate.
+    # No case violates the precondition; adding one would test the same
+    # no-guard branch that rung 8's (1, 2, 3) case already exercises.
     {
         "name": "max_even_pre",
         "descr": "Return the largest even number in nums. "
@@ -116,10 +135,6 @@ LADDER: list[dict[str, Any]] = [
         ],
     },
     # rung 5 — falsy-scalar guard trap, on sum(odds).
-    # The correct decomposition keeps the collection (`odds`) around and
-    # guards on it. A wrong decomposition computes sum(odds) first and
-    # guards on the sum, which is falsy when the sum is legitimately 0
-    # (e.g. nums = [1, -1]) and returns the fallback instead of 0.
     {
         "name": "sum_odds_or_neg_one",
         "descr": "Return the sum of the odd numbers in nums, or -1 if "
@@ -169,7 +184,10 @@ LADDER: list[dict[str, Any]] = [
             (([],), -1.0),                   # undefined: 0/0
         ],
     },
-    # rung 8 — division guard, spec names no fallback.
+    # rung 8 — "Assume" clause, no fallback. No guard emitted; precondition
+    # violation raises. The (1, 2, 3) case has no negatives, so the
+    # denominator is 0 and the division raises ZeroDivisionError — correct
+    # behavior under the "Assume" policy.
     {
         "name": "ratio_positive_to_negative",
         "descr": "Return the ratio of the count of positive numbers to "
@@ -183,10 +201,12 @@ LADDER: list[dict[str, Any]] = [
         "cases": [
             (([1, -1],), 1.0),
             (([1, 2, -1, -2, -3],), 2/3),
-            (([1, 2, 3],), 0.0),                 # guard fires: no negatives
+            (([1, 2, 3],), ZeroDivisionError),   # precondition violated
         ],
     },
-    # rung 9 — twin of rung 8, minus the "Assume ..." sentence.
+    # rung 9 — twin of rung 8, minus the "Assume ..." sentence. No
+    # precondition stated, so the guard is emitted and the (1, 2, 3) case
+    # returns the default 0.0 instead of raising. "Neither" branch, float.
     {
         "name": "ratio_positive_to_negative_bare",
         "descr": "Return the ratio of the count of positive numbers to "
@@ -203,12 +223,7 @@ LADDER: list[dict[str, Any]] = [
         ],
     },
     # rung 10 — falsy-scalar trap, on max.
-    # Parallel to rung 5 but with `max` instead of `sum`. The correct
-    # guard is `max($0) if $0 else -1` — on the collection. Wrong forms:
-    #   `max($0) or -1`              — collides on max=0
-    #   `max($0) if max($0) else -1` — same collision
-    # The discriminating case is ([0, -1, -2],): the true max is 0, which
-    # is falsy, so `or` and the nested-guard forms return -1 instead of 0.
+    # Added speculatively; passed first try. Kept as regression coverage.
     {
         "name": "max_or_neg_one",
         "descr": "Return the largest number in nums, or -1 if nums "
@@ -226,10 +241,7 @@ LADDER: list[dict[str, Any]] = [
         ],
     },
     # rung 11 — falsy-scalar trap, on min.
-    # Same shape as rung 10, `min` instead of `max`. The additional wrong
-    # form here is the reverse of rung 10's: `min($0) or -1` collides on
-    # min=0, and `min($0) if $0 else -1` is correct. The discriminating
-    # case is ([0, 1, 2],): the true min is 0, falsy.
+    # Added speculatively; passed first try. Kept as regression coverage.
     {
         "name": "min_or_neg_one",
         "descr": "Return the smallest number in nums, or -1 if nums "
@@ -244,6 +256,29 @@ LADDER: list[dict[str, Any]] = [
             (([-2, -3, -1],), -3),
             (([0, 1, 2],), 0),       # trap: min is 0 (falsy)
             (([],), -1),
+        ],
+    },
+    # rung 12 — "Neither" branch for an int return. No fallback named, no
+    # "Assume" clause, so the policy says: guard with the type default (0
+    # for int). Also exercises a guard on a bare param (`nums`), not on a
+    # $N intermediate — a code shape rung 9 doesn't reach because its
+    # guard is on $1.
+    # Added speculatively; if it passes first try, keep as regression.
+    # The trap this rung would catch is `max(nums) if nums else -1`
+    # (borrowing the fallback value from rungs 10/11 instead of using
+    # the type default 0).
+    {
+        "name": "max_or_zero",
+        "descr": "Return the largest number in nums.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+        ],
+        "return_type": "int",
+        "cases": [
+            (([3, 1, 4, 1, 5],), 5),
+            (([-2, -3, -1],), -1),
+            (([],), 0),     # guard fires, type default for int
         ],
     },
 ]
