@@ -20,20 +20,29 @@ aggregates). No rung expects a ZeroDivisionError anymore — the guard
 prevents it.
 
 Guard / fallback shapes covered:
-  - fallback named in prose                 (rungs 4, 5, 6, 7)
+  - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11)
   - fallback defaulted (spec names none)    (rungs 3, 8, 9)
   - guard on denominator                    (rungs 6, 7, 8, 9)
-  - guard on collection being empty         (rungs 3, 4, 5)
-  - falsy-scalar trap                       (rung 5)
+  - guard on collection being empty         (rungs 3, 4, 5, 10, 11)
+  - falsy-scalar trap (sum)                 (rung 5)
+  - falsy-scalar trap (max, min)            (rungs 10, 11)
   - wrong-collection trap                   (rung 7)
 
-Rungs 8 and 9 are still twins. Same target, same cases. Rung 8 has an
-explicit "Assume ..." sentence; rung 9 has nothing. Under the always-guard
-policy the two produce the same shape — this pair now tests whether the
-model consistently emits the default fallback (0.0) rather than only when
-told.
+Rungs 8 and 9 are twins. Same target, same cases. Rung 8 has an explicit
+"Assume ..." sentence; rung 9 has nothing. Under the always-guard policy
+the two produce the same shape.
 
-Still untested: deep chain (3–4 levels), name-reuse / type-conflict.
+Rungs 10 and 11 are parallel to rung 5. Rung 5 tests the falsy-scalar trap
+on sum(odds); rungs 10 and 11 test it on max and min. The traps differ in
+what wrong form the model is likeliest to reach for. For sum, the wrong
+form is `sum($0) if sum($0) else -1` (guarding on the wrong name). For
+max/min, the wrong form is usually `max($0) or 0` — the `or` idiom, which
+collapses falsy-but-valid results (0, 0.0, negative zero) into the
+fallback. The discriminating cases are the ones where the true result is
+falsy.
+
+Still untested: deep chain (3–4 levels), name-reuse / type-conflict,
+str-indexing guard, dict-key guard.
 """
 
 from __future__ import annotations
@@ -58,9 +67,6 @@ LADDER: list[dict[str, Any]] = [
         ],
     },
     # rung 2 — first real intermediate: pop → declare → push → pop.
-    # Precondition: nums contains at least one positive number. Under
-    # always-guard, the division step is `$0 / $1 if $1 else 0.0`, but no
-    # case violates the precondition, so the guard never fires.
     {
         "name": "average_positive",
         "descr": "Return the average of the positive numbers in nums. "
@@ -76,11 +82,7 @@ LADDER: list[dict[str, Any]] = [
             (([5.0],), 5.0),
         ],
     },
-    # rung 3 — no fallback named in prose. Under always-guard, the default
-    # fallback for an int return is 0, so the emitted shape is
-    # `max($0) if $0 else 0`. All cases supply at least one even number,
-    # so the guard never fires here — but the shape is now identical to
-    # rung 4's, which tests the same emission.
+    # rung 3 — no fallback named in prose; always-guard supplies default.
     {
         "name": "max_even_pre",
         "descr": "Return the largest even number in nums. "
@@ -113,7 +115,7 @@ LADDER: list[dict[str, Any]] = [
             (([],), 0),
         ],
     },
-    # rung 5 — falsy-scalar guard trap.
+    # rung 5 — falsy-scalar guard trap, on sum(odds).
     # The correct decomposition keeps the collection (`odds`) around and
     # guards on it. A wrong decomposition computes sum(odds) first and
     # guards on the sum, which is falsy when the sum is legitimately 0
@@ -135,10 +137,6 @@ LADDER: list[dict[str, Any]] = [
         ],
     },
     # rung 6 — inferred condition at a division site.
-    # Spec names the fallback ("0.0") but not the condition. Model has to
-    # infer that "undefined" means b == 0 and guard on b, not on a or on
-    # the result. A guard on `a` (e.g. `a / b if a else 0.0`) raises on
-    # (1.0, 0.0).
     {
         "name": "safe_divide",
         "descr": "Return a / b, or 0.0 if the division is undefined.",
@@ -149,18 +147,12 @@ LADDER: list[dict[str, Any]] = [
         "return_type": "float",
         "cases": [
             ((6.0, 2.0), 3.0),
-            ((1.0, 0.0), 0.0),      # trap: must guard on b, not on a
+            ((1.0, 0.0), 0.0),      # guard on b, not on a
             ((0.0, 5.0), 0.0),      # legit zero numerator
             ((-6.0, 2.0), -3.0),
         ],
     },
     # rung 7 — wrong-collection guard trap.
-    # The failure site is `positives / len(nums)`. The guard must be on
-    # `nums` (the divisor's collection), not on `positives` (a nearby
-    # filtered list). The case ([-1.0, -2.0],) discriminates: zero
-    # positives but len(nums) == 2, so 0/2 == 0.0 is a valid answer,
-    # not the fallback. A model that guards on `positives` returns -1.0
-    # and fails.
     {
         "name": "positive_fraction",
         "descr": "Return the fraction of numbers in nums that are "
@@ -178,10 +170,6 @@ LADDER: list[dict[str, Any]] = [
         ],
     },
     # rung 8 — division guard, spec names no fallback.
-    # Under always-guard, the default fallback for float is 0.0. The
-    # (1, 2, 3) case exercises the guard: no negatives → denominator 0 →
-    # return 0.0. Previously this case expected ZeroDivisionError under
-    # the "precondition holds" contract; that contract is retired.
     {
         "name": "ratio_positive_to_negative",
         "descr": "Return the ratio of the count of positive numbers to "
@@ -198,9 +186,7 @@ LADDER: list[dict[str, Any]] = [
             (([1, 2, 3],), 0.0),                 # guard fires: no negatives
         ],
     },
-    # rung 9 — twin of rung 8, minus the "Assume ..." sentence. Under
-    # always-guard, the emission should be identical to rung 8: default
-    # fallback 0.0 on the division. The (1, 2, 3) case exercises it.
+    # rung 9 — twin of rung 8, minus the "Assume ..." sentence.
     {
         "name": "ratio_positive_to_negative_bare",
         "descr": "Return the ratio of the count of positive numbers to "
@@ -214,6 +200,50 @@ LADDER: list[dict[str, Any]] = [
             (([1, -1],), 1.0),
             (([1, 2, -1, -2, -3],), 2/3),
             (([1, 2, 3],), 0.0),                 # guard fires: no negatives
+        ],
+    },
+    # rung 10 — falsy-scalar trap, on max.
+    # Parallel to rung 5 but with `max` instead of `sum`. The correct
+    # guard is `max($0) if $0 else -1` — on the collection. Wrong forms:
+    #   `max($0) or -1`              — collides on max=0
+    #   `max($0) if max($0) else -1` — same collision
+    # The discriminating case is ([0, -1, -2],): the true max is 0, which
+    # is falsy, so `or` and the nested-guard forms return -1 instead of 0.
+    {
+        "name": "max_or_neg_one",
+        "descr": "Return the largest number in nums, or -1 if nums "
+                 "is empty.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+        ],
+        "return_type": "int",
+        "cases": [
+            (([3, 1, 4, 1, 5],), 5),
+            (([-2, -3, -1],), -1),
+            (([0, -1, -2],), 0),     # trap: max is 0 (falsy)
+            (([],), -1),
+        ],
+    },
+    # rung 11 — falsy-scalar trap, on min.
+    # Same shape as rung 10, `min` instead of `max`. The additional wrong
+    # form here is the reverse of rung 10's: `min($0) or -1` collides on
+    # min=0, and `min($0) if $0 else -1` is correct. The discriminating
+    # case is ([0, 1, 2],): the true min is 0, falsy.
+    {
+        "name": "min_or_neg_one",
+        "descr": "Return the smallest number in nums, or -1 if nums "
+                 "is empty.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+        ],
+        "return_type": "int",
+        "cases": [
+            (([3, 1, 4, 1, 5],), 1),
+            (([-2, -3, -1],), -3),
+            (([0, 1, 2],), 0),       # trap: min is 0 (falsy)
+            (([],), -1),
         ],
     },
 ]
