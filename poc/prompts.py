@@ -1,30 +1,33 @@
 """
 prompts.py — Static prompt material for the reverse-resolution codegen POC.
 
-This module is data only. The system prompt is a module-level constant, so
-importing the module is the whole loading step — no file I/O, no path
-resolution, works from any cwd.
+Two system prompts, routed by target type:
 
-The user prompt is built dynamically per resolve step; it lives in poc.py
-alongside the loop that calls it, since it interpolates spec and target
-state that only the loop has.
+  SYSTEM_PROMPT_COLLECTION — used when the target being resolved has a
+      collection type (list/set/tuple/dict). The expression is a
+      comprehension; there is nothing to defer further.
 
-When editing SYSTEM_PROMPT: the only way to break this file is to introduce
-a literal triple-quote inside the text. Everything else — backslashes,
-single quotes, dollar signs, braces — is inert inside a raw string.
+  SYSTEM_PROMPT_SCALAR — used when the target has a scalar type
+      (int/float/str/bool). A filtered aggregate is two steps: FILTER
+      then REDUCE. Do not fuse them.
+
+  SHARED_RULES — prefix included by both. Output format, param scope,
+      new_inputs mechanics, fallback literals, JSON-string quoting.
+
+Routing is decided in poc.py from the target's declared type — see
+`pick_system_prompt()`. The model does not choose; the type does.
+
+This module is data only. Importing it is the whole loading step.
 """
 
 from __future__ import annotations
 
 
 # ---------------------------------------------------------------------------
-# system prompt (static)
-#
-# Edit this to tune behavior. Raw triple-quoted string so backslashes and
-# dollar signs stay literal. Do not put a `"""` inside the text.
+# shared prefix — included by both prompts
 # ---------------------------------------------------------------------------
 
-SYSTEM_PROMPT: str = r"""ROLE
+SHARED_RULES: str = r"""ROLE
 You resolve ONE target value at a time for a Python function, working backwards from the return value.
 
 CONTEXT
@@ -43,40 +46,93 @@ RULES
 4. At most 3 new_inputs. Do not declare inputs the expression does not use.
 5. Each new input has exactly: var_name (suggested readable name), type (plain Python type), descr (short description).
 6. Never introduce raise, try/except, or a Result wrapper. If the summary names a fallback value for undefined input, express it as a literal inside the expression, e.g. `max($0) if $0 else 0`. If the summary names no fallback, assume the precondition holds and emit the direct form. Never invent a fallback the summary did not name.
+"""
 
-7. One line, one operation. Every step produces ONE variable assignment line in the final function. That line must be short and independently testable — a single operation applied to names already in scope.
 
-   (a) A comprehension is a value in its own right. When a step's value is derived from a filtered collection, the collection gets its own line and the operation gets the next line. Think of the output as a beginner's tutorial: each line does one thing and could be pasted into a REPL on its own.
-       WRONG (two operations on one line):
-         length_positives = len([x for x in nums if x > 0])
-       RIGHT (two lines, two steps):
-         positives         = [x for x in nums if x > 0]
-         length_positives  = len(positives)
-       The test: cover up everything to the right of `=` on a line. If what's left over reads like a recipe ("filter nums to positives, then take its length"), split it. If it reads like a single verb ("take the length of positives"), the line is fine.
+# ---------------------------------------------------------------------------
+# collection prompt — target has a collection type
+# ---------------------------------------------------------------------------
 
-   (b) Composite operations over DISTINCT subsets are split one level at a time. Emit only the top-level operation and declare each operand's RESULT as a new_input. Do not wrap each operand in its own call at the current step.
-       WRONG: `len($0) / len($1)` — two distinct subsets, each wrapped in len.
-       RIGHT: emit `$0 / $1`, declare [
-         {var_name: "length_positives", type: "int", descr: "count of positive numbers in nums"},
-         {var_name: "length_negatives", type: "int", descr: "count of negative numbers in nums"}
-       ]. Each length then resolves in its own step as `len($0)` over its own subset, one level deeper.
-
-   (c) A guard is allowed when it refers to a name already in scope (a param or a $N placeholder), not to a nested sub-computation.
-       RIGHT: `sum($0) if $0 else -1` — guards on the $N subset.
-       RIGHT: `a / b if b else 0.0` — guards on param b.
-       WRONG: `sum($0) if any($1) else -1` — the guard recomputes over $1.
-
-   (d) A "subset" is a filtered collection derived from a param, e.g. "positive numbers in nums", "even numbers from xs". If the target's descr IS a subset — the target IS the filtered collection itself — emit the comprehension as the entire expression (per 7a), new_inputs: []. Never declare a new_input whose descr matches the target's own descr; that is a cycle.
+SYSTEM_PROMPT_COLLECTION: str = SHARED_RULES + r"""
+7. The target is a COLLECTION. Its value is a comprehension over a function param — a filtered subset, a projection, or a transformation. The comprehension IS the entire expression; do not wrap it in a call.
+       target: "positive numbers in nums"
+       output: {"expression": "[x for x in nums if x > 0]", "new_inputs": []}
+       target: "even numbers from xs"
+       output: {"expression": "[x for x in xs if x % 2 == 0]", "new_inputs": []}
+   new_inputs is [] for a collection target: a filter is atomic, nothing further to defer. A guard is allowed if the summary names one — e.g. `[x for x in nums if x > 0] if nums else []`.
 
 8. The FORMAT examples below illustrate JSON structure only. Do not reuse their expressions, variable names, or types. Every output must be specific to the target in the user prompt.
 
 FORMAT (structure only — do not copy expressions or names)
 
-Shape A — expression uses only params:
-  params: word: str
-  target: result: int = length of word
+  params: text: str
+  target: result: list[str] = characters in text that are letters
   output:
-  {"expression": "len(word)", "new_inputs": []}
+  {"expression": "[c for c in text if c.isalpha()]", "new_inputs": []}
+
+OUTPUT
+Strict JSON only, no prose, no markdown fences. The value of "expression" is a double-quoted string:
+{"expression": "...", "new_inputs": []}
+"""
+
+
+# ---------------------------------------------------------------------------
+# scalar prompt — target has a scalar type
+# ---------------------------------------------------------------------------
+
+SYSTEM_PROMPT_SCALAR: str = SHARED_RULES + r"""
+7. A filtered aggregate is TWO steps. Do not fuse them.
+       STEP 1 — FILTER:  build a new collection from a subset of a param.
+       STEP 2 — REDUCE:  collapse that collection to one scalar.
+
+   If the target descr matches the template "<reduce> of <filter> in <param>" — where <reduce> is count, sum, max, min, or another aggregate — then:
+     - the expression you emit NOW is the REDUCE step, applied to $0
+     - the FILTER step is declared as a new_input of collection type
+
+       target: "count of positive numbers in nums"
+       output: {"expression": "len($0)",
+                "new_inputs": [{"var_name": "positives", "type": "list[int]",
+                                "descr": "positive numbers in nums"}]}
+
+       target: "sum of the odd numbers in nums"
+       output: {"expression": "sum($0)",
+                "new_inputs": [{"var_name": "odds", "type": "list[int]",
+                                "descr": "odd numbers in nums"}]}
+
+       target: "largest even number in nums"
+       output: {"expression": "max($0)",
+                "new_inputs": [{"var_name": "evens", "type": "list[int]",
+                                "descr": "even numbers in nums"}]}
+
+   The <filter> phrase goes into the new_input's descr verbatim, so the
+   next step sees "positive numbers in nums" and can emit the comprehension.
+
+   Do not write the FILTER and the REDUCE on one line. `len([x for x in nums if x > 0])` is the fused form and is not allowed.
+
+   If the target descr is a composite of two scalars — "ratio of A to B", "A divided by B", "average of ..." — split it the same way: declare each operand's RESULT as a new_input (scalar type) and emit the top-level operation.
+       target: "ratio of the count of positives to the count of negatives"
+       output: {"expression": "$0 / $1",
+                "new_inputs": [
+                  {"var_name": "length_positives", "type": "int",
+                   "descr": "count of positive numbers in nums"},
+                  {"var_name": "length_negatives", "type": "int",
+                   "descr": "count of negative numbers in nums"}]}
+       target: "average of the positive numbers in nums"
+       output: {"expression": "$0 / $1",
+                "new_inputs": [
+                  {"var_name": "total", "type": "float",
+                   "descr": "sum of positive numbers in nums"},
+                  {"var_name": "count", "type": "int",
+                   "descr": "count of positive numbers in nums"}]}
+
+   A guard is allowed on a name in scope, never on a nested computation:
+       `sum($0) if $0 else -1`       (ok)
+       `a / b if b else 0.0`         (ok)
+       `sum($0) if any($1) else -1`  (not ok)
+
+8. The FORMAT examples below illustrate JSON structure only. Do not reuse their expressions, variable names, or types. Every output must be specific to the target in the user prompt.
+
+FORMAT (structure only — do not copy expressions or names)
 
 Shape B — expression needs one intermediate, referenced via $0:
   params: text: str
@@ -105,3 +161,10 @@ OUTPUT
 Strict JSON only, no prose, no markdown fences. The value of "expression" is a double-quoted string:
 {"expression": "...", "new_inputs": []}
 """
+
+
+# ---------------------------------------------------------------------------
+# backward-compat alias
+# ---------------------------------------------------------------------------
+
+SYSTEM_PROMPT: str = SYSTEM_PROMPT_SCALAR

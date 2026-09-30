@@ -1,5 +1,5 @@
 """
-poc.py — Reverse-resolution codegen POC (simplified, take 12)
+poc.py — Reverse-resolution codegen POC (take 13)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value,
@@ -13,23 +13,23 @@ Usage:
 Files:
     poc.py     — this file: loop, assembly, case runner, CLI, user prompt
     ladder.py  — difficulty-ladder specs + build_spec()
-    prompts.py — SYSTEM_PROMPT constant (static system prompt)
+    prompts.py — SYSTEM_PROMPT_COLLECTION + SYSTEM_PROMPT_SCALAR
 
 Design notes:
+  - Two system prompts, routed by target type. Collection targets get
+    SYSTEM_PROMPT_COLLECTION (comprehension is the whole expression);
+    scalar targets get SYSTEM_PROMPT_SCALAR (one operation per step,
+    filtered collections deferred as new_inputs). Routing is decided in
+    pick_system_prompt() from the target's declared type.
   - Fallbacks are expressed as inline literals by the model, driven by the
-    spec's prose. There is no structured default_return field. Per-expression
-    fallbacks with *different* values in one chain are a stated non-goal.
+    spec's prose. There is no structured default_return field.
   - Preconditions are the contract: a spec that does not name a fallback is
     assumed to hold on all valid inputs; a runtime crash on a precondition
-    violation is correct behavior, not a codegen bug. A case whose expected
-    value is an exception class (e.g. ZeroDivisionError) asserts that the
-    call raises it — the runner recognizes this.
-  - The system prompt carries all behavioral guidance (rules + FORMAT
-    examples). The user prompt carries state only: spec, params, target.
-    Behavioral instructions must never appear in the user prompt; if a rule
-    needs to fire on an intermediate step, it belongs in SYSTEM_PROMPT.
+    violation is correct behavior. A case whose expected value is an
+    exception class asserts that the call raises it.
+  - The user prompt carries state only: spec, params, target. Behavioral
+    instructions live in the system prompt.
   - Cycle guard in resolve_all aborts fast on self-referential steps.
-  - Case runner execs the assembled function against spec["cases"].
   - --rung all: loads the model once, runs every rung in order, continues
     past failures, prints a summary with per-case results, exits non-zero
     if any rung failed.
@@ -49,7 +49,7 @@ from typing import Any
 from llama_cpp import Llama
 
 from ladder import LADDER, build_spec
-from prompts import SYSTEM_PROMPT
+from prompts import SYSTEM_PROMPT_COLLECTION, SYSTEM_PROMPT_SCALAR
 
 
 # ---------------------------------------------------------------------------
@@ -67,10 +67,28 @@ RESERVED_NAMES: set[str] = {
     "range", "enumerate", "sorted", "reversed", "any", "all", "print",
     "round", "pow", "divmod",
 }
+COLLECTION_PREFIXES: tuple[str, ...] = ("list", "set", "tuple", "dict")
 
 
 # ---------------------------------------------------------------------------
-# result records (used by --rung all summary)
+# prompt routing
+# ---------------------------------------------------------------------------
+
+def is_collection_type(type_str: str) -> bool:
+    """True if type_str names a collection (list[...], set[...], etc.).
+    str is excluded — it behaves as a scalar in this POC (indexed, len'd,
+    never filtered)."""
+    head = type_str.strip().split("[", 1)[0].strip()
+    return head in COLLECTION_PREFIXES
+
+
+def pick_system_prompt(type_str: str) -> str:
+    return (SYSTEM_PROMPT_COLLECTION if is_collection_type(type_str)
+            else SYSTEM_PROMPT_SCALAR)
+
+
+# ---------------------------------------------------------------------------
+# result records
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -106,13 +124,13 @@ class RungResult:
     rung: int
     name: str
     ok: bool
-    stage: str = "done"           # 'resolve' | 'syntax' | 'cases' | 'done'
-    message: str = ""             # failure detail for non-case stages
+    stage: str = "done"
+    message: str = ""
     cases: list[CaseResult] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
-# logging helpers (streamed, flushed)
+# logging helpers
 # ---------------------------------------------------------------------------
 
 def log(msg: str = "") -> None:
@@ -130,7 +148,8 @@ def hdr(title: str) -> None:
 
 
 def step_hdr(n: int, var: dict[str, str], params: list[dict[str, str]],
-             resolved: dict[str, dict[str, Any]]) -> None:
+             resolved: dict[str, dict[str, Any]],
+             prompt_name: str) -> None:
     hr(SEP_STEP[0])
     log(f"[step {n}] resolve '{var['name']}'  type={var['type']}")
     log(f"         descr: {var['descr']}")
@@ -138,6 +157,7 @@ def step_hdr(n: int, var: dict[str, str], params: list[dict[str, str]],
     log(f"         known params: {plist}")
     rlist = ", ".join(f"{k}: {v['type']}" for k, v in resolved.items()) or "(none)"
     log(f"         resolved so far: {rlist}")
+    log(f"         prompt: {prompt_name}")
     log("")
 
 
@@ -185,11 +205,7 @@ def log_abort(msg: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# user prompt (dynamic, per-step interpolation)
-#
-# STATE ONLY. This function must never emit behavioral instructions —
-# rules live in SYSTEM_PROMPT. If a rule needs to fire on an intermediate
-# step, it belongs in prompts.py, not here.
+# user prompt (state only)
 # ---------------------------------------------------------------------------
 
 def build_user_prompt(spec: dict[str, Any], var: dict[str, str],
@@ -296,7 +312,6 @@ def call_llm(llm: Llama, system: str, user: str,
 
 
 def extract_json(text: str) -> dict[str, Any] | None:
-    """Find the first balanced {...} block and parse it."""
     start = text.find("{")
     if start == -1:
         return None
@@ -378,7 +393,6 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
     }]
     resolved: dict[str, dict[str, Any]] = {}
     resolved_order: list[dict[str, Any]] = []
-    system = SYSTEM_PROMPT
     step_n = 0
 
     while stack:
@@ -398,7 +412,11 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
             return None
 
         step_n += 1
-        step_hdr(step_n, var, params, resolved)
+        system = pick_system_prompt(var["type"])
+        prompt_name = ("SYSTEM_PROMPT_COLLECTION"
+                       if is_collection_type(var["type"])
+                       else "SYSTEM_PROMPT_SCALAR")
+        step_hdr(step_n, var, params, resolved, prompt_name)
         user = build_user_prompt(spec, var, params)
 
         log_prompt("SYSTEM PROMPT", system)
@@ -424,9 +442,6 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
 
         expr_raw, new_inputs = parsed
 
-        # assign canonical names for each new input.
-        # if the suggested name matches a function param, keep it verbatim
-        # so it stays a leaf and does not get pushed for resolution.
         names: list[str] = []
         for i, ni in enumerate(new_inputs):
             sug = ni["var_name"]
@@ -441,10 +456,6 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
             names.append(canonical)
             ni["canonical"] = canonical
 
-        # cycle guard: a new input whose canonical name equals the current
-        # target, or whose descr matches the current target's descr, means
-        # the model declared the target as its own dependency. Abort fast
-        # instead of running away until max_lines.
         for ni in new_inputs:
             if (ni["canonical"] == name
                     or ni["descr"].strip() == var["descr"].strip()):
@@ -495,9 +506,6 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
                 "descr": ni["descr"],
             })
 
-    # Resolution is preorder DFS over the dep tree: a parent is popped and
-    # appended before its children. Reverse to get deps-first order for
-    # assembly (every descendant before its ancestors).
     resolved_order.reverse()
     return resolved_order
 
@@ -526,8 +534,6 @@ def assemble(spec: dict[str, Any], resolved_order: list[dict[str, Any]]) -> str:
 # ---------------------------------------------------------------------------
 
 def _eq(got: Any, expected: Any, tol: float = 1e-9) -> bool:
-    """Value equality with a float tolerance. Lists/tuples compare elementwise
-    via ==; only scalar float pairs get the tolerance."""
     if isinstance(got, float) and isinstance(expected, float):
         return abs(got - expected) < tol
     return got == expected
@@ -544,10 +550,6 @@ def _is_exc_class(x: Any) -> bool:
 def run_cases(code: str, name: str,
               cases: list[tuple[tuple[Any, ...], Any]]
               ) -> list[CaseResult]:
-    """exec the assembled code, call the function once per case, compare.
-    `expected` may be a value (compare) or an exception class (expect raise).
-    Logs each case inline. Returns the list of CaseResult (empty if cases
-    is empty; a single-element list with exc set if exec itself failed)."""
     if not cases:
         return []
 
@@ -596,8 +598,6 @@ def run_cases(code: str, name: str,
 # ---------------------------------------------------------------------------
 
 def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> RungResult:
-    """Run a single rung end to end. Returns a RungResult. Never raises;
-    failures are encoded in the result's stage/message/cases fields."""
     spec = build_spec(rung_n)
 
     hdr(f"RUNG {rung_n}/{len(LADDER)} — {spec['name']}")
@@ -685,7 +685,6 @@ def render_summary(results: list[RungResult]) -> None:
 # ---------------------------------------------------------------------------
 
 def parse_rung_arg(raw: str) -> int | str:
-    """Parse --rung. Returns an int, or the string 'all'."""
     if raw.strip().lower() == "all":
         return "all"
     try:
@@ -704,15 +703,11 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Reverse-resolution codegen POC")
     p.add_argument("--model", required=True, help="path to GGUF model file")
     p.add_argument("--n-ctx", type=int, default=2048)
-    p.add_argument("--n-gpu-layers", type=int, default=-1,
-                   help="layers offloaded to GPU; -1 = all (iGPU/Metal)")
+    p.add_argument("--n-gpu-layers", type=int, default=-1)
     p.add_argument("--temperature", type=float, default=0.1)
     p.add_argument("--max-lines", type=int, default=30)
-    p.add_argument("--rung", type=str, default=str(len(LADDER)),
-                   help="rung number (1..N) or 'all' to run every rung "
-                        f"(default: {len(LADDER)}, the latest)")
-    p.add_argument("--verbose", action="store_true",
-                   help="print raw model output")
+    p.add_argument("--rung", type=str, default=str(len(LADDER)))
+    p.add_argument("--verbose", action="store_true")
     return p.parse_args()
 
 
