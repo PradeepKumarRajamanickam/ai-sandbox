@@ -7,7 +7,8 @@ Two system prompts, routed by target type:
       IS the comprehension; new_inputs is [].
 
   SYSTEM_PROMPT_SCALAR — target has a scalar type. No comprehensions,
-      no generator expressions. Filtered collections are declared as
+      no generator expressions. Every operation that can fail on empty
+      or zero input is guarded. Filtered collections are declared as
       new_inputs and operated on via $N.
 
   SHARED_RULES — prefix included by both.
@@ -43,7 +44,7 @@ RULES
 3. new_inputs is ONLY for brand-new intermediates that are neither params nor already in scope. If none are needed, return [].
 4. At most 3 new_inputs. Do not declare inputs the expression does not use.
 5. Each new input has exactly: var_name (suggested readable name), type (plain Python type), descr (short description).
-6. Never introduce raise, try/except, or a Result wrapper. If the summary names a fallback value for undefined input, express it as a literal inside the expression, e.g. `max($0) if $0 else 0`. If the summary names no fallback, assume the precondition holds and emit the direct form. Never invent a fallback the summary did not name.
+6. Never introduce raise, try/except, or a Result wrapper. Guards are expressed as inline ternary literals in the expression, e.g. `max($0) if $0 else 0`. The fallback value comes from the summary if it names one; if the summary names none, use the type default: 0 for int return, 0.0 for float return.
 """
 
 
@@ -71,24 +72,39 @@ Strict JSON only, no prose, no markdown fences. The value of "expression" is a d
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT_SCALAR: str = SHARED_RULES + r"""
-7. The target is a SCALAR. The expression contains NO comprehension and NO generator expression. If it needs a filtered collection, declare the collection as a new_input and operate on it via $0, $1, ...
-       target: "number of long words in words"
-         {"expression": "len($0)",
+7. The target is a SCALAR. Guard every operation that could fail on empty or zero input. Never let a scalar expression raise on a valid input.
+
+   - Division `A / B`: guard on the denominator B. Emit `A / B if B else FB`.
+   - Aggregate over a collection (`len($0)`, `sum($0)`, `max($0)`, `min($0)`, `$0[0]`): guard on the collection. Emit `<op>($0) if $0 else FB`.
+
+   FB is the fallback: the value the summary names, or the type default (0 for int, 0.0 for float) when the summary names none.
+
+   The expression contains NO comprehension and NO generator expression. If it needs a filtered collection, declare the collection as a new_input and operate on it via $0, $1, ...
+
+   Examples (structure only — do not copy expressions or names):
+       target: "number of long words in words"   (int, no fallback named)
+         {"expression": "len($0) if $0 else 0",
           "new_inputs": [{"var_name": "long_words", "type": "list[str]",
                           "descr": "long words in words"}]}
+
        target: "ratio of the count of lowercase words to the count of uppercase words"
-         {"expression": "$0 / $1",
+               (float, no fallback named)
+         {"expression": "$0 / $1 if $1 else 0.0",
           "new_inputs": [{"var_name": "n_lower", "type": "int",
                           "descr": "count of lowercase words in words"},
                          {"var_name": "n_upper", "type": "int",
                           "descr": "count of uppercase words in words"}]}
 
-8. A guard is allowed on a name in scope, never on a nested computation.
+       target: "total length of the short words in words, or 0 if there are none"
+               (int, fallback named as 0)
+         {"expression": "sum($0) if $0 else 0",
+          "new_inputs": [{"var_name": "lengths", "type": "list[int]",
+                          "descr": "lengths of the short words in words"}]}
 
-9. FORMAT (structure only — do not copy expressions or names):
+8. FORMAT (structure only — do not copy expressions or names):
   params: words: list[str]
   target: result: int = total length of the short words in words
-  output: {"expression": "sum($0)",
+  output: {"expression": "sum($0) if $0 else 0",
            "new_inputs": [{"var_name": "lengths", "type": "list[int]",
                            "descr": "lengths of the short words in words"}]}
 
