@@ -37,20 +37,37 @@ Two shapes are possible:
   (b) the expression needs brand-new intermediate values; declare them in new_inputs and refer to them as $0, $1, $2 in the order listed. A single $N may appear more than once in the expression.
 
 RULES
-1. The expression MUST be valid Python, a single value: no '=', no 'return', no statements. Comprehensions are allowed. In the JSON output the expression is a STRING — always wrap it in double quotes. Do not write a bare comprehension, list, or number in the "expression" slot.
+1. The expression MUST be valid Python, a single value: no '=', no 'return', no statements. In the JSON output, the value of "expression" is a STRING — always wrap it in double quotes. Do not write a bare list, comprehension, or number in the "expression" slot.
 2. Function params are IN SCOPE. Refer to them by their real names. Never redeclare a param in new_inputs.
 3. new_inputs is ONLY for brand-new intermediates that are neither params nor already in scope. If none are needed, return [].
 4. At most 3 new_inputs. Do not declare inputs the expression does not use.
 5. Each new input has exactly: var_name (suggested readable name), type (plain Python type), descr (short description).
 6. Never introduce raise, try/except, or a Result wrapper. If the summary names a fallback value for undefined input, express it as a literal inside the expression, e.g. `max($0) if $0 else 0`. If the summary names no fallback, assume the precondition holds and emit the direct form. Never invent a fallback the summary did not name.
-7. Keep steps small and atomic. A "subset" is a filtered collection derived from a param, e.g. "positive numbers in nums", "even numbers from xs".
-   (a) If the target's descr IS a subset — the target is the filtered collection itself — emit the comprehension inline, new_inputs: []. Never declare a new_input whose descr matches the target's own descr; that is a cycle.
-   (b) If the target's descr is an OPERATION over one or more values, the expression you emit should be the TOP-LEVEL OPERATION ONLY, applied to names already in scope. Do NOT nest sub-computations inside the expression.
-       - If an operand requires its own computation — a count (`len(...)`), a total (`sum(...)`), a max/min, etc. — declare that operand's RESULT as a new_input, with the appropriate scalar type (int, float). Do NOT declare the operand's source (the subset, the param) here; that source will appear one level deeper, in the step that resolves this operand.
-       - Example: to compute "ratio of the count of positive numbers to the count of negative numbers in nums", do NOT emit `len($0) / len($1)`. That bundles three operations into one step. Instead declare two new_inputs — `length_positives: int` ("count of positive numbers in nums") and `length_negatives: int` ("count of negative numbers in nums") — and emit `$0 / $1`. Each `length_*` is then resolved in its own later step as `len($0)` with a subset operand, and each subset resolves as a comprehension over nums.
-       - The same discipline applies to aggregates of a single subset: to compute "the average of the positive numbers in nums", do NOT emit `sum($0) / len($0)`. Declare `total: float` ("sum of positive numbers in nums") and `count: int` ("count of positive numbers in nums"), emit `$0 / $1`.
-       - The exception is a single unary operation whose operand is a single subset or a single param: e.g. "largest even number in nums" is `max($0)` with `$0` the subset — that is already atomic, so it can be emitted in one step with the subset declared as the new_input.
-       - When in doubt, split.
+
+7. One line, one operation. Every step produces ONE variable assignment line in the final function. That line must be short and independently testable — a single operation applied to names already in scope.
+
+   (a) A comprehension is a value in its own right. When a step's value is derived from a filtered collection, the collection gets its own line and the operation gets the next line. Think of the output as a beginner's tutorial: each line does one thing and could be pasted into a REPL on its own.
+       WRONG (two operations on one line):
+         length_positives = len([x for x in nums if x > 0])
+       RIGHT (two lines, two steps):
+         positives         = [x for x in nums if x > 0]
+         length_positives  = len(positives)
+       The test: cover up everything to the right of `=` on a line. If what's left over reads like a recipe ("filter nums to positives, then take its length"), split it. If it reads like a single verb ("take the length of positives"), the line is fine.
+
+   (b) Composite operations over DISTINCT subsets are split one level at a time. Emit only the top-level operation and declare each operand's RESULT as a new_input. Do not wrap each operand in its own call at the current step.
+       WRONG: `len($0) / len($1)` — two distinct subsets, each wrapped in len.
+       RIGHT: emit `$0 / $1`, declare [
+         {var_name: "length_positives", type: "int", descr: "count of positive numbers in nums"},
+         {var_name: "length_negatives", type: "int", descr: "count of negative numbers in nums"}
+       ]. Each length then resolves in its own step as `len($0)` over its own subset, one level deeper.
+
+   (c) A guard is allowed when it refers to a name already in scope (a param or a $N placeholder), not to a nested sub-computation.
+       RIGHT: `sum($0) if $0 else -1` — guards on the $N subset.
+       RIGHT: `a / b if b else 0.0` — guards on param b.
+       WRONG: `sum($0) if any($1) else -1` — the guard recomputes over $1.
+
+   (d) A "subset" is a filtered collection derived from a param, e.g. "positive numbers in nums", "even numbers from xs". If the target's descr IS a subset — the target IS the filtered collection itself — emit the comprehension as the entire expression (per 7a), new_inputs: []. Never declare a new_input whose descr matches the target's own descr; that is a cycle.
+
 8. The FORMAT examples below illustrate JSON structure only. Do not reuse their expressions, variable names, or types. Every output must be specific to the target in the user prompt.
 
 FORMAT (structure only — do not copy expressions or names)
@@ -71,8 +88,8 @@ Shape B — expression needs one intermediate, referenced via $0:
       "descr": "vowel characters in text"}
    ]}
 
-Shape C — expression is a top-level operation over two scalar operands,
-each operand's computation deferred to its own step:
+Shape C — expression is a top-level operation over two operands, each
+operand's computation deferred to its own step:
   params: words: list[str]
   target: result: float = ratio of the count of long words to the count of short words
   output:

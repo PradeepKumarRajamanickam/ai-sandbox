@@ -24,10 +24,10 @@ Design notes:
     violation is correct behavior, not a codegen bug. A case whose expected
     value is an exception class (e.g. ZeroDivisionError) asserts that the
     call raises it — the runner recognizes this.
-  - The system prompt carries FORMAT examples only, in a string domain that
-    is orthogonal to every ladder rung. Semantic patterns are RULES, not
-    demonstrated, so a spec resembling a rung cannot be retrieved as an
-    answer.
+  - The system prompt carries all behavioral guidance (rules + FORMAT
+    examples). The user prompt carries state only: spec, params, target.
+    Behavioral instructions must never appear in the user prompt; if a rule
+    needs to fire on an intermediate step, it belongs in SYSTEM_PROMPT.
   - Cycle guard in resolve_all aborts fast on self-referential steps.
   - Case runner execs the assembled function against spec["cases"].
   - --rung all: loads the model once, runs every rung in order, continues
@@ -186,6 +186,10 @@ def log_abort(msg: str) -> None:
 
 # ---------------------------------------------------------------------------
 # user prompt (dynamic, per-step interpolation)
+#
+# STATE ONLY. This function must never emit behavioral instructions —
+# rules live in SYSTEM_PROMPT. If a rule needs to fire on an intermediate
+# step, it belongs in prompts.py, not here.
 # ---------------------------------------------------------------------------
 
 def build_user_prompt(spec: dict[str, Any], var: dict[str, str],
@@ -210,11 +214,6 @@ def build_user_prompt(spec: dict[str, Any], var: dict[str, str],
     lines.append(f"  name: {var['name']}")
     lines.append(f"  type: {var['type']}")
     lines.append(f"  descr: {var['descr']}")
-    if not is_top:
-        lines.append("")
-        lines.append("Its expression must compute this value from the "
-                     "function params. If it can be computed directly "
-                     "from a param, new_inputs must be [].")
     return "\n".join(lines)
 
 
