@@ -24,10 +24,13 @@ empty (for aggregates).
 
 Guard / fallback shapes covered:
   - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11)
-  - fallback defaulted: "Neither" branch    (rungs 9, 12)
+  - fallback defaulted: "Neither" branch    (rungs 9, 12; both passed first
+                                              try — kept as regression for
+                                              the type-default path)
   - precondition via "Assume", no guard     (rungs 3, 8)
   - guard on denominator                    (rungs 6, 7, 8, 9)
   - guard on collection being empty         (rungs 3, 4, 5, 10, 11, 12)
+  - guard on bare param (no $N)             (rung 12)
   - falsy-scalar trap (sum)                 (rung 5)
   - falsy-scalar trap (max, min)            (rungs 10, 11; added
                                               speculatively, both passed
@@ -35,9 +38,6 @@ Guard / fallback shapes covered:
                                               regression coverage for
                                               operator-agnostic guard)
   - wrong-collection trap                   (rung 7)
-  - "Neither" branch, int return            (rung 12; added speculatively,
-                                              passed first try — kept as
-                                              regression coverage)
 
 Rungs 8 and 9 are twins. Same target, same cases, and the ONLY difference
 is one sentence: rung 8 says "Assume nums contains at least one negative
@@ -55,8 +55,9 @@ collapses falsy-but-valid results (0) into the fallback. Both max/min
 rungs passed on first try, so they are kept as regression coverage.
 
 Rung 12 covers the int-typed "Neither" branch (rung 9 is the float one)
-and exercises a guard on a bare param (`max(nums) if nums else 0`),
-which is a code shape rung 9 doesn't reach because its guard is on $1.
+and exercises a guard on a bare param — `max(nums) if nums else 0` — which
+is a code shape rung 9 doesn't reach because its guard is on $1. Passed
+first try; the type-default path works for int without a named fallback.
 
 Still untested: deep chain (3–4 levels), name-reuse / type-conflict,
 str-indexing guard, dict-key guard.
@@ -260,13 +261,10 @@ LADDER: list[dict[str, Any]] = [
     },
     # rung 12 — "Neither" branch for an int return. No fallback named, no
     # "Assume" clause, so the policy says: guard with the type default (0
-    # for int). Also exercises a guard on a bare param (`nums`), not on a
-    # $N intermediate — a code shape rung 9 doesn't reach because its
-    # guard is on $1.
-    # Added speculatively; if it passes first try, keep as regression.
-    # The trap this rung would catch is `max(nums) if nums else -1`
-    # (borrowing the fallback value from rungs 10/11 instead of using
-    # the type default 0).
+    # for int). Also exercises a guard on a bare param — `max(nums) if
+    # nums else 0` — which is a code shape rung 9 doesn't reach because
+    # its guard is on $1.
+    # Added speculatively; passed first try. Kept as regression coverage.
     {
         "name": "max_or_zero",
         "descr": "Return the largest number in nums.",
