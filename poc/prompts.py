@@ -3,19 +3,17 @@ prompts.py — Static prompt material for the reverse-resolution codegen POC.
 
 Two system prompts, routed by target type:
 
-  SYSTEM_PROMPT_COLLECTION — used when the target being resolved has a
-      collection type (list/set/tuple/dict). The expression is a
-      comprehension; there is nothing to defer further.
+  SYSTEM_PROMPT_COLLECTION — target has a collection type. The expression
+      IS the comprehension; new_inputs is [].
 
-  SYSTEM_PROMPT_SCALAR — used when the target has a scalar type
-      (int/float/str/bool). A filtered aggregate is two steps: FILTER
-      then REDUCE. Do not fuse them.
+  SYSTEM_PROMPT_SCALAR — target has a scalar type. No comprehensions,
+      no generator expressions. Filtered collections are declared as
+      new_inputs and operated on via $N.
 
-  SHARED_RULES — prefix included by both. Output format, param scope,
-      new_inputs mechanics, fallback literals, JSON-string quoting.
+  SHARED_RULES — prefix included by both.
 
 Routing is decided in poc.py from the target's declared type — see
-`pick_system_prompt()`. The model does not choose; the type does.
+`pick_system_prompt()`.
 
 This module is data only. Importing it is the whole loading step.
 """
@@ -54,21 +52,13 @@ RULES
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT_COLLECTION: str = SHARED_RULES + r"""
-7. The target is a COLLECTION. Its value is a comprehension over a function param — a filtered subset, a projection, or a transformation. The comprehension IS the entire expression; do not wrap it in a call.
-       target: "positive numbers in nums"
-       output: {"expression": "[x for x in nums if x > 0]", "new_inputs": []}
-       target: "even numbers from xs"
-       output: {"expression": "[x for x in xs if x % 2 == 0]", "new_inputs": []}
-   new_inputs is [] for a collection target: a filter is atomic, nothing further to defer. A guard is allowed if the summary names one — e.g. `[x for x in nums if x > 0] if nums else []`.
+7. The target is a COLLECTION. The expression IS the comprehension. new_inputs is [].
+       target: "positive numbers in nums"  ->  "[x for x in nums if x > 0]"
 
-8. The FORMAT examples below illustrate JSON structure only. Do not reuse their expressions, variable names, or types. Every output must be specific to the target in the user prompt.
-
-FORMAT (structure only — do not copy expressions or names)
-
+8. FORMAT (structure only — do not copy expressions or names):
   params: text: str
   target: result: list[str] = characters in text that are letters
-  output:
-  {"expression": "[c for c in text if c.isalpha()]", "new_inputs": []}
+  output: {"expression": "[c for c in text if c.isalpha()]", "new_inputs": []}
 
 OUTPUT
 Strict JSON only, no prose, no markdown fences. The value of "expression" is a double-quoted string:
@@ -81,81 +71,28 @@ Strict JSON only, no prose, no markdown fences. The value of "expression" is a d
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT_SCALAR: str = SHARED_RULES + r"""
-7. A filtered aggregate is TWO steps. Do not fuse them.
-       STEP 1 — FILTER:  build a new collection from a subset of a param.
-       STEP 2 — REDUCE:  collapse that collection to one scalar.
-
-   If the target descr matches the template "<reduce> of <filter> in <param>" — where <reduce> is count, sum, max, min, or another aggregate — then:
-     - the expression you emit NOW is the REDUCE step, applied to $0
-     - the FILTER step is declared as a new_input of collection type
-
+7. The target is a SCALAR. The expression contains NO comprehension and NO generator expression. If it needs a filtered collection, declare the collection as a new_input and operate on it via $0, $1, ...
        target: "count of positive numbers in nums"
-       output: {"expression": "len($0)",
-                "new_inputs": [{"var_name": "positives", "type": "list[int]",
-                                "descr": "positive numbers in nums"}]}
-
-       target: "sum of the odd numbers in nums"
-       output: {"expression": "sum($0)",
-                "new_inputs": [{"var_name": "odds", "type": "list[int]",
-                                "descr": "odd numbers in nums"}]}
-
-       target: "largest even number in nums"
-       output: {"expression": "max($0)",
-                "new_inputs": [{"var_name": "evens", "type": "list[int]",
-                                "descr": "even numbers in nums"}]}
-
-   The <filter> phrase goes into the new_input's descr verbatim, so the
-   next step sees "positive numbers in nums" and can emit the comprehension.
-
-   Do not write the FILTER and the REDUCE on one line. `len([x for x in nums if x > 0])` is the fused form and is not allowed.
-
-   If the target descr is a composite of two scalars — "ratio of A to B", "A divided by B", "average of ..." — split it the same way: declare each operand's RESULT as a new_input (scalar type) and emit the top-level operation.
+         {"expression": "len($0)",
+          "new_inputs": [{"var_name": "positives", "type": "list[int]",
+                          "descr": "positive numbers in nums"}]}
        target: "ratio of the count of positives to the count of negatives"
-       output: {"expression": "$0 / $1",
-                "new_inputs": [
-                  {"var_name": "length_positives", "type": "int",
-                   "descr": "count of positive numbers in nums"},
-                  {"var_name": "length_negatives", "type": "int",
-                   "descr": "count of negative numbers in nums"}]}
-       target: "average of the positive numbers in nums"
-       output: {"expression": "$0 / $1",
-                "new_inputs": [
-                  {"var_name": "total", "type": "float",
-                   "descr": "sum of positive numbers in nums"},
-                  {"var_name": "count", "type": "int",
-                   "descr": "count of positive numbers in nums"}]}
+         {"expression": "$0 / $1",
+          "new_inputs": [{"var_name": "length_positives", "type": "int",
+                          "descr": "count of positive numbers in nums"},
+                         {"var_name": "length_negatives", "type": "int",
+                          "descr": "count of negative numbers in nums"}]}
 
-   A guard is allowed on a name in scope, never on a nested computation:
-       `sum($0) if $0 else -1`       (ok)
-       `a / b if b else 0.0`         (ok)
-       `sum($0) if any($1) else -1`  (not ok)
+8. A guard is allowed on a name in scope, never on a nested computation.
 
-8. The FORMAT examples below illustrate JSON structure only. Do not reuse their expressions, variable names, or types. Every output must be specific to the target in the user prompt.
-
-FORMAT (structure only — do not copy expressions or names)
-
-Shape B — expression needs one intermediate, referenced via $0:
-  params: text: str
-  target: result: int = number of vowel characters in text
-  output:
-  {"expression": "len($0)",
-   "new_inputs": [
-     {"var_name": "vowels", "type": "str",
-      "descr": "vowel characters in text"}
-   ]}
-
-Shape C — expression is a top-level operation over two operands, each
-operand's computation deferred to its own step:
+9. FORMAT (structure only — do not copy expressions or names):
   params: words: list[str]
   target: result: float = ratio of the count of long words to the count of short words
-  output:
-  {"expression": "$0 / $1",
-   "new_inputs": [
-     {"var_name": "length_long", "type": "int",
-      "descr": "count of long words in words"},
-     {"var_name": "length_short", "type": "int",
-      "descr": "count of short words in words"}
-   ]}
+  output: {"expression": "$0 / $1",
+           "new_inputs": [{"var_name": "length_long", "type": "int",
+                           "descr": "count of long words in words"},
+                          {"var_name": "length_short", "type": "int",
+                           "descr": "count of short words in words"}]}
 
 OUTPUT
 Strict JSON only, no prose, no markdown fences. The value of "expression" is a double-quoted string:
