@@ -53,12 +53,12 @@ RULES
 
 SYSTEM_PROMPT_COLLECTION: str = SHARED_RULES + r"""
 7. The target is a COLLECTION. The expression IS the comprehension. new_inputs is [].
-       target: "positive numbers in nums"  ->  "[x for x in nums if x > 0]"
+       target: "characters in text that are letters"  ->  "[c for c in text if c.isalpha()]"
 
 8. FORMAT (structure only — do not copy expressions or names):
   params: text: str
-  target: result: list[str] = characters in text that are letters
-  output: {"expression": "[c for c in text if c.isalpha()]", "new_inputs": []}
+  target: result: list[str] = words in text that are lowercase
+  output: {"expression": "[w for w in text.split() if w.islower()]", "new_inputs": []}
 
 OUTPUT
 Strict JSON only, no prose, no markdown fences. The value of "expression" is a double-quoted string:
@@ -72,36 +72,27 @@ Strict JSON only, no prose, no markdown fences. The value of "expression" is a d
 
 SYSTEM_PROMPT_SCALAR: str = SHARED_RULES + r"""
 7. The target is a SCALAR. The expression contains NO comprehension and NO generator expression. If it needs a filtered collection, declare the collection as a new_input and operate on it via $0, $1, ...
-       target: "count of positive numbers in nums"
+       target: "number of long words in words"
          {"expression": "len($0)",
-          "new_inputs": [{"var_name": "positives", "type": "list[int]",
-                          "descr": "positive numbers in nums"}]}
-       target: "ratio of the count of positives to the count of negatives"
+          "new_inputs": [{"var_name": "long_words", "type": "list[str]",
+                          "descr": "long words in words"}]}
+       target: "ratio of the count of lowercase words to the count of uppercase words"
          {"expression": "$0 / $1",
-          "new_inputs": [{"var_name": "length_positives", "type": "int",
-                          "descr": "count of positive numbers in nums"},
-                         {"var_name": "length_negatives", "type": "int",
-                          "descr": "count of negative numbers in nums"}]}
+          "new_inputs": [{"var_name": "n_lower", "type": "int",
+                          "descr": "count of lowercase words in words"},
+                         {"var_name": "n_upper", "type": "int",
+                          "descr": "count of uppercase words in words"}]}
 
 8. A guard is allowed on a name in scope, never on a nested computation.
 
 9. FORMAT (structure only — do not copy expressions or names):
   params: words: list[str]
-  target: result: float = ratio of the count of long words to the count of short words
-  output: {"expression": "$0 / $1",
-           "new_inputs": [{"var_name": "length_long", "type": "int",
-                           "descr": "count of long words in words"},
-                          {"var_name": "length_short", "type": "int",
-                           "descr": "count of short words in words"}]}
+  target: result: int = total length of the short words in words
+  output: {"expression": "sum($0)",
+           "new_inputs": [{"var_name": "lengths", "type": "list[int]",
+                           "descr": "lengths of the short words in words"}]}
 
 OUTPUT
 Strict JSON only, no prose, no markdown fences. The value of "expression" is a double-quoted string:
 {"expression": "...", "new_inputs": []}
 """
-
-
-# ---------------------------------------------------------------------------
-# backward-compat alias
-# ---------------------------------------------------------------------------
-
-SYSTEM_PROMPT: str = SYSTEM_PROMPT_SCALAR
