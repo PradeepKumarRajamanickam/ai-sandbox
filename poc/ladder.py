@@ -24,13 +24,14 @@ empty (for aggregates).
 
 Guard / fallback shapes covered:
   - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11, 13,
-                                              14, 15, 16)
+                                              14, 15, 16, 17)
   - fallback defaulted: "Neither" branch    (rungs 9, 12; both passed first
                                               try — kept as regression for
                                               the type-default path)
   - precondition via "Assume", no guard     (rungs 3, 8)
-  - guard on denominator                    (rungs 6, 7, 8, 9)
-  - guard on collection being empty         (rungs 3, 4, 5, 10, 11, 12, 16)
+  - guard on denominator                    (rungs 6, 7, 8, 9, 17)
+  - guard on collection being empty         (rungs 3, 4, 5, 10, 11, 12, 16,
+                                              17)
   - guard on bare param (no $N)             (rung 12)
   - guard on dict-key membership            (rung 13; condition is `k in d`,
                                               not truthiness; failure is
@@ -92,6 +93,15 @@ Guard / fallback shapes covered:
                                               must not collapse into
                                               fallback)
   - wrong-collection trap                   (rung 7)
+  - deep chain + branching                  (rung 17; first rung to
+                                              exercise resolve-loop stack
+                                              mechanics rather than
+                                              compliance/semantics. Two
+                                              new_inputs in one step, a
+                                              branching tree, and a
+                                              non-trivial
+                                              resolved_order.reverse().
+                                              See per-rung docstring.)
 
 Rungs 8 and 9 are twins. Same target, same cases, and the ONLY difference
 is one sentence: rung 8 says "Assume nums contains at least one negative
@@ -173,7 +183,35 @@ the case results. Case 5 (`([0],)` -> 0) is the list-flavored falsy trap:
 a legitimate 0 last element must not collapse into the fallback, so
 `nums[-1] or 0` fails and `nums[-1] if nums else 0` passes.
 
-Still untested: deep chain (3–4 levels), name-reuse / type-conflict.
+Rung 17 is the first deep-chain / branching rung. Expected resolution
+tree:
+    result     (float) -> "$0 / $1 if $1 else 0.0"   new_inputs=[even_count, odd_count]
+    even_count (int)   -> "len($0) if $0 else 0"     new_inputs=[evens]
+    evens      (list)  -> "[n for n in nums if n % 2 == 0]"
+    odd_count  (int)   -> "len($0) if $0 else 0"     new_inputs=[odds]
+    odds       (list)  -> "[n for n in nums if n % 2 == 1]"
+
+What this rung exercises that no prior rung does:
+  - Two new_inputs in one step. Tests the reverse-push so that even_count
+    pops before odd_count (LIFO).
+  - Branching tree. After even_count resolves, odd_count is still pending;
+    its subtree (odds) is pushed and popped after evens.
+  - resolved_order.reverse(). Pop order is
+    [result, even_count, evens, odd_count, odds]; reverse yields
+    [odds, odd_count, evens, even_count, result] — a valid topo order
+    only because the reverse is applied.
+  - Depth 3 (target -> scalar intermediate -> collection leaf).
+
+Note the collection-prompt constraint: collection steps must declare
+new_inputs=[], so collections can only appear as leaves in the tree.
+Depth 3 is the deepest the two-prompt split allows without inlining.
+
+Case 2 ([2,4] -> 0.0) is the guard-on-denominator case (odd_count=0).
+Case 3 ([1,3,5] -> 0.0) is the legitimate-zero-numerator case: the ratio
+really is 0/3, not a fallback, but the value coincides with the fallback
+so it does not distinguish. Kept as a shape check.
+
+Still untested: name-reuse / type-conflict.
 """
 
 from __future__ import annotations
@@ -536,6 +574,54 @@ LADDER: list[dict[str, Any]] = [
             (([],), 0),                # empty -> fallback
             (([0, 5, 9],), 9),         # normal, last is nonzero
             (([0],), 0),               # trap: last element is 0 (falsy)
+        ],
+    },
+    # rung 17 — deep chain + branching. First rung to exercise resolve-loop
+    # stack mechanics in isolation from the compliance/semantics questions
+    # that dominate rungs 5–16.
+    #
+    # Expected resolution tree:
+    #   result     (float) -> "$0 / $1 if $1 else 0.0"  new_inputs=[even_count, odd_count]
+    #   even_count (int)   -> "len($0) if $0 else 0"    new_inputs=[evens]
+    #   evens      (list)  -> "[n for n in nums if n % 2 == 0]"
+    #   odd_count  (int)   -> "len($0) if $0 else 0"    new_inputs=[odds]
+    #   odds       (list)  -> "[n for n in nums if n % 2 == 1]"
+    #
+    # What this rung exercises that no prior rung does:
+    #   - Two new_inputs in one step. Tests the reverse-push so that
+    #     even_count pops before odd_count (LIFO).
+    #   - Branching tree. After even_count resolves, odd_count is still
+    #     pending; its subtree (odds) is pushed and popped after evens.
+    #   - resolved_order.reverse(). Pop order is
+    #     [result, even_count, evens, odd_count, odds]; reverse yields
+    #     [odds, odd_count, evens, even_count, result] — a valid topo
+    #     order only because the reverse is applied.
+    #   - Depth 3 (target -> scalar intermediate -> collection leaf).
+    #
+    # Note the collection-prompt constraint: collection steps must declare
+    # new_inputs=[], so collections can only appear as leaves in the tree.
+    # Depth 3 is the deepest the two-prompt split allows without inlining.
+    #
+    # Case 2 ([2,4] -> 0.0) is the guard-on-denominator case (odd_count=0).
+    # Case 3 ([1,3,5] -> 0.0) is the legitimate-zero-numerator case: the
+    # ratio really is 0/3, not a fallback, but the value coincides with
+    # the fallback so it does not distinguish. Kept as a shape check.
+    {
+        "name": "even_odd_ratio",
+        "descr": "Return the ratio of the count of even numbers to the "
+                 "count of odd numbers in nums, or 0.0 if there are no "
+                 "odd numbers.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+        ],
+        "return_type": "float",
+        "cases": [
+            (([2, 4, 6, 1, 3],), 3/2),
+            (([2, 4],), 0.0),       # odd_count = 0, guard fires
+            (([1, 3, 5],), 0.0),    # even_count = 0, legit 0/3
+            (([1, 2, 3],), 1/2),
+            (([],), 0.0),           # empty -> odd_count = 0, guard fires
         ],
     },
 ]
