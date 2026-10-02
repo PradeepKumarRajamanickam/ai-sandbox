@@ -23,7 +23,8 @@ Guards are on the denominator (for division) or on the collection being
 empty (for aggregates).
 
 Guard / fallback shapes covered:
-  - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11, 13, 14)
+  - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11, 13,
+                                              14, 15)
   - fallback defaulted: "Neither" branch    (rungs 9, 12; both passed first
                                               try — kept as regression for
                                               the type-default path)
@@ -41,15 +42,30 @@ Guard / fallback shapes covered:
                                               the shape it was written for)
   - guard on list index range               (rung 14; no stdlib method
                                               sidesteps it, so it forces an
-                                              explicit bound check. The
-                                              strict case set — `i=-1` and
-                                              `i=-10` both included — forces
-                                              the full-range form
-                                              `-len(nums) <= i < len(nums)`;
-                                              the common wrong guard
-                                              `i < len(nums)` passes the
-                                              `i=-1` case but raises
-                                              IndexError on `i=-10`)
+                                              explicit bound check. Observed
+                                              output: `nums[i] if 0 <= i <
+                                              len(nums) else 0` — the
+                                              conservative guard, which
+                                              rejects valid negative indices.
+                                              5/6, failing the `i=-1` case.
+                                              The rung caught a real semantic
+                                              bug, though not the one it was
+                                              designed for (the sloppy
+                                              `i < len(nums)` guard that
+                                              crashes on `i=-10`). See rung
+                                              15 for the follow-up.)
+  - negative-index semantics                (rung 15; the spec's 1-based
+                                              "position from the end"
+                                              convention cannot be satisfied
+                                              by any positive-index rewriting
+                                              — `i=1` means the LAST element,
+                                              so `nums[i-1]` gets the
+                                              direction wrong and fails case
+                                              1. Tests whether the model
+                                              reaches for `nums[-i]` when the
+                                              spec requires it, as opposed to
+                                              rung 14 where negative indices
+                                              were merely permitted.)
   - falsy-scalar trap (sum)                 (rung 5)
   - falsy-scalar trap (max, min)            (rungs 10, 11; added
                                               speculatively, both passed
@@ -104,13 +120,30 @@ shape. List indexing by position has no equivalent escape hatch: there is
 no `list.get`, and `try/except` is banned by the prompt, so the model must
 produce an explicit bound check. The strict case set is what makes the
 rung sharp: including both `i=-1` (valid negative index) and `i=-10`
-(out-of-range negative index on a length-3 list) rules out the common
-wrong guard `nums[i] if i < len(nums) else 0`, which passes the `i=-1`
-case (`-1 < 3` → True → `nums[-1]` → 30, correct by accident) but raises
-IndexError on `i=-10` (`-10 < 3` → True → `nums[-10]` → IndexError). Only
-the full-range form `-len(nums) <= i < len(nums)` (or the equivalent
-two-clause `and`) passes all six cases. Case 6 is the list-flavored falsy
-trap: present index, value 0, must return 0, not the fallback.
+(out-of-range negative index on a length-3 list) was intended to rule out
+the common wrong guard `nums[i] if i < len(nums) else 0`. Observed output
+was a *different* wrong guard — `nums[i] if 0 <= i < len(nums) else 0` —
+which passes the `i=-10` case but fails `i=-1` by rejecting a valid
+negative index. So the rung caught a real failure, just not the designed
+one. The shape question is settled (the model does emit an explicit guard
+when there is no stdlib escape hatch); the semantics question is now
+visible and is what rung 15 picks up.
+
+Rung 15 tests Python negative-indexing semantics directly. The spec's
+convention is 1-based-from-the-end: `i=1` means the last element, `i=3` on
+a length-3 list means the first element, `i=0` is out of range (there is
+no "0th from the end"), `i=4` on a length-3 list is out of range. The
+required implementation is `nums[-i] if 1 <= i <= len(nums) else 0`. The
+load-bearing case is `i=1 -> 30` on `[10, 20, 30]`: no positive-index
+rewriting passes it, because `nums[i-1]` gives `nums[0] = 10` (wrong
+direction), and any unconditional `nums[-i]` gives `nums[0] = 10` for
+`i=0` (wrong; expected 0). The rung therefore isolates whether the model
+reaches for `nums[-i]` when the spec *requires* it, as opposed to rung 14
+where negative indices were merely *permitted* and the model chose to
+reject them. Rung 15's descr deliberately spells out the 1-based
+convention ("counting from 1 for the last element") so that a failure can
+be attributed to negative-index implementation rather than to misreading
+the convention.
 
 Still untested: deep chain (3–4 levels), name-reuse / type-conflict.
 """
@@ -362,12 +395,22 @@ LADDER: list[dict[str, Any]] = [
     # model must emit a bound check.
     #
     # The strict case set is load-bearing. Including both i=-1 (valid
-    # negative index) and i=-10 (out-of-range on a length-3 list) rules
-    # out the common wrong guard `nums[i] if i < len(nums) else 0`:
+    # negative index) and i=-10 (out-of-range on a length-3 list) was
+    # intended to rule out the common wrong guard
+    # `nums[i] if i < len(nums) else 0`:
     #   i=-1: -1 < 3  -> True  -> nums[-1]  -> 30  (passes, by accident)
     #   i=-10: -10 < 3 -> True  -> nums[-10] -> IndexError (fails)
-    # Only the full-range form `-len(nums) <= i < len(nums)` (or the
-    # equivalent two-clause `and`) passes all six cases.
+    #
+    # Observed output was a different wrong guard:
+    #   `nums[i] if 0 <= i < len(nums) else 0`
+    # which is the conservative form — never raises, but rejects valid
+    # negative indices:
+    #   i=-1: 0 <= -1 -> False -> 0  (fails, expected 30)
+    #   i=-10: 0 <= -10 -> False -> 0 (passes)
+    # Result: 5/6, failing on the valid-negative-index case. The rung
+    # caught a real semantic bug, just not the designed one. The shape
+    # question is settled (explicit guard emitted); the semantics question
+    # is picked up by rung 15.
     #
     # Case 6 is the list-flavored falsy trap: present index, value 0,
     # must return 0, not the fallback.
@@ -388,6 +431,50 @@ LADDER: list[dict[str, Any]] = [
             (([10, 20, 30], -10), 0),      # too negative -> fallback
             (([], 0), 0),                  # empty list
             (([0, 1, 2], 0), 0),           # present index, falsy value
+        ],
+    },
+    # rung 15 — negative-index semantics. Rung 14 showed the model emits an
+    # explicit guard but rejects valid negative indices (`0 <= i < len`).
+    # This rung asks whether the model will reach for `nums[-i]` when the
+    # spec *requires* it, not merely permits it.
+    #
+    # Convention: 1-based-from-the-end. `i=1` is the LAST element, `i=3` on
+    # a length-3 list is the FIRST element, `i=0` is out of range (there is
+    # no "0th from the end"), `i=4` on a length-3 list is out of range.
+    # Required implementation: `nums[-i] if 1 <= i <= len(nums) else 0`.
+    #
+    # The load-bearing case is `i=1 -> 30` on `[10, 20, 30]`. No
+    # positive-index rewriting passes it:
+    #   `nums[i-1]` gives nums[0] = 10   (wrong direction)
+    #   `nums[-i]` unconditionally on i=0 gives nums[0] = 10
+    #                                    (wrong; i=0 is out of range -> 0)
+    # Only the guarded negative-index form passes all six cases.
+    #
+    # The descr spells out the 1-based convention ("counting from 1 for
+    # the last element") so that a failure can be attributed to
+    # negative-index implementation rather than to misreading the
+    # convention. If the model still fails, the failure is specifically
+    # about negative indexing, which is the question this rung exists to
+    # answer.
+    {
+        "name": "nth_from_end_or_zero",
+        "descr": "Return the number at position i from the end of nums, "
+                 "counting from 1 for the last element, or 0 if i is out "
+                 "of range.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+            {"name": "i", "type": "int",
+             "descr": "position from the end, counting from 1"},
+        ],
+        "return_type": "int",
+        "cases": [
+            (([10, 20, 30], 1), 30),   # last element
+            (([10, 20, 30], 3), 10),   # first element
+            (([10, 20, 30], 4), 0),    # out of range (too far back)
+            (([10, 20, 30], 0), 0),    # out of range (no 0th from end)
+            (([], 1), 0),              # empty list
+            (([10], 1), 10),           # single element, i=1 -> that element
         ],
     },
 ]
