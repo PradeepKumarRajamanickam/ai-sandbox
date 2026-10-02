@@ -24,13 +24,13 @@ empty (for aggregates).
 
 Guard / fallback shapes covered:
   - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11, 13,
-                                              14, 15)
+                                              14, 15, 16)
   - fallback defaulted: "Neither" branch    (rungs 9, 12; both passed first
                                               try — kept as regression for
                                               the type-default path)
   - precondition via "Assume", no guard     (rungs 3, 8)
   - guard on denominator                    (rungs 6, 7, 8, 9)
-  - guard on collection being empty         (rungs 3, 4, 5, 10, 11, 12)
+  - guard on collection being empty         (rungs 3, 4, 5, 10, 11, 12, 16)
   - guard on bare param (no $N)             (rung 12)
   - guard on dict-key membership            (rung 13; condition is `k in d`,
                                               not truthiness; failure is
@@ -57,15 +57,27 @@ Guard / fallback shapes covered:
   - negative-index semantics                (rung 15; the spec's 1-based
                                               "position from the end"
                                               convention cannot be satisfied
-                                              by any positive-index rewriting
-                                              — `i=1` means the LAST element,
-                                              so `nums[i-1]` gets the
-                                              direction wrong and fails case
-                                              1. Tests whether the model
-                                              reaches for `nums[-i]` when the
-                                              spec requires it, as opposed to
-                                              rung 14 where negative indices
-                                              were merely permitted.)
+                                              by any positive-index rewriting.
+                                              Observed output: `nums[-i] if
+                                              0 < i <= len(nums) else 0` —
+                                              target shape, 6/6, first try.
+                                              Combined with rung 14, this
+                                              resolves the model's
+                                              negative-index behavior: it
+                                              knows negative indexing and
+                                              uses it when the spec requires
+                                              it, but avoids it when the spec
+                                              merely permits it and the
+                                              conservative guard is available.)
+  - negative-index idiom preference         (rung 16; the spec says "last
+                                              element" with no indexing hint,
+                                              and negative indexing is
+                                              permitted-but-not-required —
+                                              `nums[-1]` and `nums[len(nums)-1]`
+                                              both pass all cases. Rung 15
+                                              forced `[-i]`; rung 16 asks
+                                              whether "last element" alone
+                                              triggers the idiom.)
   - falsy-scalar trap (sum)                 (rung 5)
   - falsy-scalar trap (max, min)            (rungs 10, 11; added
                                               speculatively, both passed
@@ -75,9 +87,10 @@ Guard / fallback shapes covered:
   - falsy-scalar trap (dict value)          (rung 13 case 3: present key
                                               with value 0 must not collapse
                                               into fallback)
-  - falsy-scalar trap (list element)        (rung 14 case 6: present index
-                                              with value 0 must not collapse
-                                              into fallback)
+  - falsy-scalar trap (list element)        (rungs 14 case 6, 16 case 5:
+                                              present index with value 0
+                                              must not collapse into
+                                              fallback)
   - wrong-collection trap                   (rung 7)
 
 Rungs 8 and 9 are twins. Same target, same cases, and the ONLY difference
@@ -140,10 +153,25 @@ direction), and any unconditional `nums[-i]` gives `nums[0] = 10` for
 `i=0` (wrong; expected 0). The rung therefore isolates whether the model
 reaches for `nums[-i]` when the spec *requires* it, as opposed to rung 14
 where negative indices were merely *permitted* and the model chose to
-reject them. Rung 15's descr deliberately spells out the 1-based
-convention ("counting from 1 for the last element") so that a failure can
-be attributed to negative-index implementation rather than to misreading
-the convention.
+reject them. Observed output was the target shape, `nums[-i] if 0 < i <=
+len(nums) else 0`, 6/6 first try.
+
+Rungs 14 and 15 together resolve the model's negative-index behavior: it
+*knows* negative indexing and will use it when the spec requires it (rung
+15), but it *avoids* negative indexing when the spec merely permits it and
+a conservative positive-bound guard is available (rung 14). The rung 14
+failure was a choice under ambiguity, not a knowledge gap.
+
+Rung 16 tests whether "last element" alone — with no indexing hint, no
+"from the end" phrasing — triggers the negative-index idiom. This is a
+different question from rung 15. Rung 15 *required* `nums[-i]`; rung 16
+permits both `nums[-1]` and `nums[len(nums)-1]`, which pass all cases
+identically. The rung cannot fail on correctness; it can only reveal which
+form the model reaches for. That makes it an idiom-preference probe rather
+than a correctness rung, and the finding is in the generated code, not in
+the case results. Case 5 (`([0],)` -> 0) is the list-flavored falsy trap:
+a legitimate 0 last element must not collapse into the fallback, so
+`nums[-1] or 0` fails and `nums[-1] if nums else 0` passes.
 
 Still untested: deep chain (3–4 levels), name-reuse / type-conflict.
 """
@@ -450,12 +478,11 @@ LADDER: list[dict[str, Any]] = [
     #                                    (wrong; i=0 is out of range -> 0)
     # Only the guarded negative-index form passes all six cases.
     #
-    # The descr spells out the 1-based convention ("counting from 1 for
-    # the last element") so that a failure can be attributed to
-    # negative-index implementation rather than to misreading the
-    # convention. If the model still fails, the failure is specifically
-    # about negative indexing, which is the question this rung exists to
-    # answer.
+    # Observed output: `nums[-i] if 0 < i <= len(nums) else 0` — target
+    # shape, 6/6, first try. Combined with rung 14, this resolves the
+    # model's negative-index behavior: it knows negative indexing and uses
+    # it when the spec requires it, but avoids it when the spec merely
+    # permits it and a conservative positive-bound guard is available.
     {
         "name": "nth_from_end_or_zero",
         "descr": "Return the number at position i from the end of nums, "
@@ -475,6 +502,40 @@ LADDER: list[dict[str, Any]] = [
             (([10, 20, 30], 0), 0),    # out of range (no 0th from end)
             (([], 1), 0),              # empty list
             (([10], 1), 10),           # single element, i=1 -> that element
+        ],
+    },
+    # rung 16 — negative-index idiom preference. Rung 15 required `nums[-i]`
+    # because the spec's 1-based-from-the-end convention could not be
+    # satisfied by any positive-index rewriting. Rung 16 asks the weaker
+    # question: when the spec says "last element" and both `nums[-1]` and
+    # `nums[len(nums)-1]` pass every case, which does the model reach for?
+    #
+    # This rung cannot fail on correctness. Any form that returns the last
+    # element on non-empty input and 0 on empty input passes all five cases.
+    # The finding is in the generated code, not the case results: `[-1]`
+    # suggests the model treats negative indexing as the idiomatic
+    # Python for "last element"; `[len(nums)-1]` suggests it reaches for
+    # the index arithmetic first and would need the spec to force `[-1]`
+    # (as rung 15 does) before it uses it.
+    #
+    # Case 5 is the falsy trap: a single-element list `[0]` must return 0
+    # (the element), not the fallback. `nums[-1] if nums else 0` passes;
+    # `nums[-1] or 0` collapses the legitimate 0 into the fallback and
+    # fails; `nums[-1] if nums else 0` with `nums = []` correctly returns 0.
+    {
+        "name": "last_or_zero",
+        "descr": "Return the last element of nums, or 0 if nums is empty.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+        ],
+        "return_type": "int",
+        "cases": [
+            (([10, 20, 30],), 30),     # normal
+            (([7],), 7),               # single element
+            (([],), 0),                # empty -> fallback
+            (([0, 5, 9],), 9),         # normal, last is nonzero
+            (([0],), 0),               # trap: last element is 0 (falsy)
         ],
     },
 ]
