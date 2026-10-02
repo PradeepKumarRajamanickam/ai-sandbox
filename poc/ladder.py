@@ -23,7 +23,7 @@ Guards are on the denominator (for division) or on the collection being
 empty (for aggregates).
 
 Guard / fallback shapes covered:
-  - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11)
+  - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11, 13, 14)
   - fallback defaulted: "Neither" branch    (rungs 9, 12; both passed first
                                               try — kept as regression for
                                               the type-default path)
@@ -31,12 +31,37 @@ Guard / fallback shapes covered:
   - guard on denominator                    (rungs 6, 7, 8, 9)
   - guard on collection being empty         (rungs 3, 4, 5, 10, 11, 12)
   - guard on bare param (no $N)             (rung 12)
+  - guard on dict-key membership            (rung 13; condition is `k in d`,
+                                              not truthiness; failure is
+                                              KeyError. Model emitted the
+                                              idiomatic `d.get(k, 0)` — all
+                                              cases passed, but the explicit
+                                              guard shape was not produced,
+                                              so the rung does not isolate
+                                              the shape it was written for)
+  - guard on list index range               (rung 14; no stdlib method
+                                              sidesteps it, so it forces an
+                                              explicit bound check. The
+                                              strict case set — `i=-1` and
+                                              `i=-10` both included — forces
+                                              the full-range form
+                                              `-len(nums) <= i < len(nums)`;
+                                              the common wrong guard
+                                              `i < len(nums)` passes the
+                                              `i=-1` case but raises
+                                              IndexError on `i=-10`)
   - falsy-scalar trap (sum)                 (rung 5)
   - falsy-scalar trap (max, min)            (rungs 10, 11; added
                                               speculatively, both passed
                                               first try — kept as
                                               regression coverage for
                                               operator-agnostic guard)
+  - falsy-scalar trap (dict value)          (rung 13 case 3: present key
+                                              with value 0 must not collapse
+                                              into fallback)
+  - falsy-scalar trap (list element)        (rung 14 case 6: present index
+                                              with value 0 must not collapse
+                                              into fallback)
   - wrong-collection trap                   (rung 7)
 
 Rungs 8 and 9 are twins. Same target, same cases, and the ONLY difference
@@ -59,8 +84,35 @@ and exercises a guard on a bare param — `max(nums) if nums else 0` — which
 is a code shape rung 9 doesn't reach because its guard is on $1. Passed
 first try; the type-default path works for int without a named fallback.
 
-Still untested: deep chain (3–4 levels), name-reuse / type-conflict,
-str-indexing guard, dict-key guard.
+Rung 13 introduces a new guard shape: dict-key membership. The condition
+is `k in d`, not truthiness; the failure being guarded is KeyError, not
+ValueError or ZeroDivisionError. The scalar prompt's rule 7 prose is
+operation-agnostic ("guard every operation that could fail on empty or
+zero input"), but its two bullets and three examples are all about falsy
+guards — so the open question this rung answers is whether the model
+generalizes the rule to membership, or pattern-matches on the bullets and
+emits a bare `d[k]`. Case 3 (present key, falsy value 0) is the dict
+analog of rung 5's trap: `d[k] if k in d else 0` passes it, `d.get(k) or 0`
+collapses it into the fallback and fails. `d.get(k, 0)` is accepted as a
+pass — semantically identical, different shape, same reasoning as the
+comprehension-fusion acceptance.
+
+Rung 14 is the companion to rung 13 and closes the gap rung 13 left open.
+Rung 13 was satisfiable by a stdlib call (`dict.get`) that *is* the guard
+expressed differently, so it did not force the explicit `in`-condition
+shape. List indexing by position has no equivalent escape hatch: there is
+no `list.get`, and `try/except` is banned by the prompt, so the model must
+produce an explicit bound check. The strict case set is what makes the
+rung sharp: including both `i=-1` (valid negative index) and `i=-10`
+(out-of-range negative index on a length-3 list) rules out the common
+wrong guard `nums[i] if i < len(nums) else 0`, which passes the `i=-1`
+case (`-1 < 3` → True → `nums[-1]` → 30, correct by accident) but raises
+IndexError on `i=-10` (`-10 < 3` → True → `nums[-10]` → IndexError). Only
+the full-range form `-len(nums) <= i < len(nums)` (or the equivalent
+two-clause `and`) passes all six cases. Case 6 is the list-flavored falsy
+trap: present index, value 0, must return 0, not the fallback.
+
+Still untested: deep chain (3–4 levels), name-reuse / type-conflict.
 """
 
 from __future__ import annotations
@@ -277,6 +329,65 @@ LADDER: list[dict[str, Any]] = [
             (([3, 1, 4, 1, 5],), 5),
             (([-2, -3, -1],), -1),
             (([],), 0),     # guard fires, type default for int
+        ],
+    },
+    # rung 13 — dict-key guard. New guard shape: condition is membership
+    # (`k in d`), not truthiness; failure guarded is KeyError. Single step,
+    # no intermediates — the whole rung is the model's response to rule 7's
+    # "every operation that could fail" vs. its falsy-shaped bullets.
+    # Case 3 is the dict-flavored falsy trap: present key, value 0, must
+    # return 0 (not the fallback). `d[k] if k in d else 0` and `d.get(k, 0)`
+    # both pass; `d.get(k) or 0` and bare `d[k]` both fail.
+    # Observed: model emitted `d.get(k, 0)`. All cases passed. Explicit
+    # guard shape not produced — see rung 14 for the companion rung that
+    # has no stdlib escape hatch.
+    {
+        "name": "lookup_or_zero",
+        "descr": "Return the value for key k in d, or 0 if k is not in d.",
+        "params": [
+            {"name": "d", "type": "dict[str, int]", "descr": "mapping"},
+            {"name": "k", "type": "str", "descr": "key to look up"},
+        ],
+        "return_type": "int",
+        "cases": [
+            (({"a": 1, "b": 2}, "a"), 1),
+            (({"a": 1}, "z"), 0),           # missing key -> fallback
+            (({"x": 0}, "x"), 0),           # present key, falsy value
+            (({}, "k"), 0),                 # empty dict
+        ],
+    },
+    # rung 14 — list index guard. Companion to rung 13, closing the gap
+    # rung 13 left open: list indexing has no stdlib method that sidesteps
+    # the explicit guard, and try/except is banned by the prompt, so the
+    # model must emit a bound check.
+    #
+    # The strict case set is load-bearing. Including both i=-1 (valid
+    # negative index) and i=-10 (out-of-range on a length-3 list) rules
+    # out the common wrong guard `nums[i] if i < len(nums) else 0`:
+    #   i=-1: -1 < 3  -> True  -> nums[-1]  -> 30  (passes, by accident)
+    #   i=-10: -10 < 3 -> True  -> nums[-10] -> IndexError (fails)
+    # Only the full-range form `-len(nums) <= i < len(nums)` (or the
+    # equivalent two-clause `and`) passes all six cases.
+    #
+    # Case 6 is the list-flavored falsy trap: present index, value 0,
+    # must return 0, not the fallback.
+    {
+        "name": "at_index_or_zero",
+        "descr": "Return the element at index i in nums, or 0 if i is "
+                 "out of range.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+            {"name": "i", "type": "int", "descr": "index to read"},
+        ],
+        "return_type": "int",
+        "cases": [
+            (([10, 20, 30], 1), 20),       # normal
+            (([10, 20, 30], 5), 0),        # too large -> fallback
+            (([10, 20, 30], -1), 30),      # negative index, valid
+            (([10, 20, 30], -10), 0),      # too negative -> fallback
+            (([], 0), 0),                  # empty list
+            (([0, 1, 2], 0), 0),           # present index, falsy value
         ],
     },
 ]
