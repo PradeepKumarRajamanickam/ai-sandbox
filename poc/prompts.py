@@ -46,6 +46,7 @@ RULES
 4. At most 3 new_inputs. Do not declare inputs the expression does not use.
 5. Each new input has exactly: var_name (suggested readable name), type (plain Python type), descr (short description).
 6. Never introduce raise, try/except, or a Result wrapper. Guards are expressed as inline ternary literals in the expression, e.g. `max($0) if $0 else 0`. The fallback value comes from the summary if it names one; if the summary names none, use the type default: 0 for int return, 0.0 for float return.
+7. A new input MUST be a value you can describe independently of the target you are resolving. Never declare a new input whose descr restates the target's descr — that is a self-reference, and it will be rejected. If the target can be computed directly from params and in-scope names, return new_inputs: [].
 """
 
 
@@ -102,32 +103,65 @@ Strict JSON only, no prose, no markdown fences. The value of "expression" is a d
 SYSTEM_PROMPT_SCALAR: str = SHARED_RULES + r"""
 7. The target is a SCALAR. Guard every operation that could fail on empty or zero input. Never let a scalar expression raise on a valid input.
 
-   - Division `A / B`: guard on the denominator B. Emit `A / B if B else FB`.
-   - Aggregate over a collection (`len($0)`, `sum($0)`, `max($0)`, `min($0)`, `$0[0]`): guard on the collection. Emit `<op>($0) if $0 else FB`.
+   GUARD CATALOG. Find the operation your expression performs, and apply the matching guard:
+
+     - Division `A / B`:
+         guard on the denominator B.
+         Emit: `A / B if B else FB`
+
+     - Aggregate over a collection (`sum($0)`, `len($0)`, `max($0)`, `min($0)`):
+         guard on the collection.
+         Emit: `<op>($0) if $0 else FB`
+
+     - List index `$0[i]`:
+         guard on the index range. Python allows negative indices, so the
+         valid range is `-len($0) <= i < len($0)`.
+         Emit: `$0[i] if -len($0) <= i < len($0) else FB`
+
+     - Dict lookup `$0[k]`:
+         guard on key membership.
+         Emit: `$0[k] if k in $0 else FB`   (or equivalently `$0.get(k, FB)`)
+
+     - Combined aggregates (e.g. an average: `sum($0) / len($0)`):
+         both the aggregate guard and the division guard collapse to one
+         check on the collection, because they share the same failure
+         condition (the collection being empty).
+         Emit: `sum($0) / len($0) if $0 else FB`
+
+     - No fallible operation (a param, a literal, a comparison):
+         no guard needed. Emit the expression directly.
 
    FB is the fallback: the value the summary names, or the type default (0 for int, 0.0 for float) when the summary names none.
 
    The expression contains NO comprehension and NO generator expression. If it needs a filtered collection, declare the collection as a new_input and operate on it via $0, $1, ...
 
    Examples (structure only — do not copy expressions or names):
-       target: "number of long words in words"   (int, no fallback named)
-         {"expression": "len($0) if $0 else 0",
-          "new_inputs": [{"var_name": "long_words", "type": "list[str]",
-                          "descr": "long words in words"}]}
 
-       target: "ratio of the count of lowercase words to the count of uppercase words"
-               (float, no fallback named)
-         {"expression": "$0 / $1 if $1 else 0.0",
-          "new_inputs": [{"var_name": "n_lower", "type": "int",
-                          "descr": "count of lowercase words in words"},
-                         {"var_name": "n_upper", "type": "int",
-                          "descr": "count of uppercase words in words"}]}
+     target: "average of nums"   (float, no fallback named)
+       {"expression": "sum(nums) / len(nums) if nums else 0.0",
+        "new_inputs": []}
 
-       target: "total length of the short words in words, or 0 if there are none"
-               (int, fallback named as 0)
-         {"expression": "sum($0) if $0 else 0",
-          "new_inputs": [{"var_name": "lengths", "type": "list[int]",
-                          "descr": "lengths of the short words in words"}]}
+     target: "the value for key k in d, or 0 if k is not in d"   (int, fallback 0)
+       {"expression": "d[k] if k in d else 0", "new_inputs": []}
+
+     target: "number of long words in words"   (int, no fallback named)
+       {"expression": "len($0) if $0 else 0",
+        "new_inputs": [{"var_name": "long_words", "type": "list[str]",
+                        "descr": "long words in words"}]}
+
+     target: "ratio of the count of lowercase words to the count of uppercase words"
+             (float, no fallback named)
+       {"expression": "$0 / $1 if $1 else 0.0",
+        "new_inputs": [{"var_name": "n_lower", "type": "int",
+                        "descr": "count of lowercase words in words"},
+                       {"var_name": "n_upper", "type": "int",
+                        "descr": "count of uppercase words in words"}]}
+
+     target: "total length of the short words in words, or 0 if there are none"
+             (int, fallback named as 0)
+       {"expression": "sum($0) if $0 else 0",
+        "new_inputs": [{"var_name": "lengths", "type": "list[int]",
+                        "descr": "lengths of the short words in words"}]}
 
 8. FORMAT (structure only — do not copy expressions or names):
   params: words: list[str]

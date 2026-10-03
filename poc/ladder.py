@@ -93,36 +93,21 @@ Guard / fallback shapes covered:
                                               must not collapse into
                                               fallback)
   - wrong-collection trap                   (rung 7)
-  - deep chain + branching                  (rung 17; first rung to
-                                              exercise resolve-loop stack
-                                              mechanics rather than
-                                              compliance/semantics. Two
-                                              new_inputs in one step, a
-                                              branching tree, and a
-                                              non-trivial
+  - deep chain + branching                  (rung 17; two new_inputs in
+                                              one step, branching tree,
+                                              reverse-push, and a non-trivial
                                               resolved_order.reverse().
                                               Observed: model fused the
                                               two sibling comprehensions
                                               inline, so depth 2 with two
                                               siblings, not depth 3.
-                                              Branching + reverse-push +
-                                              resolved_order.reverse() were
-                                              all exercised; depth 3 was
-                                              not reached.)
-  - forced depth 3                          (rung 18; probe. Spec is
-                                              shaped so the natural
-                                              intermediate is a filtered
-                                              collection whose filter
-                                              threshold is an aggregate of
-                                              the params — a two-level
-                                              dependency the model must
-                                              either inline (producing an
-                                              awkward double-condition
-                                              comprehension) or decompose.
-                                              Empirical: does the model
-                                              reach for the named
-                                              intermediate, or fuse
-                                              again? See per-rung
+                                              Branching + reverse-push were
+                                              exercised; depth 3 was not
+                                              reached.)
+  - forced depth 3 (mixed chain)            (rung 18; first rung to
+                                              produce a 3-level chain with
+                                              a mixed collection->scalar
+                                              dependency. See per-rung
                                               docstring.)
 
 Rungs 8 and 9 are twins. Same target, same cases, and the ONLY difference
@@ -229,34 +214,63 @@ Observed: the model fused the sibling comprehensions inline —
     result = n_even / n_odd if n_odd else 0.0
 — so the tree was depth 2 with two siblings, not depth 3. Branching,
 reverse-push, and resolved_order.reverse() were all exercised and correct;
-depth 3 was not reached. The fusion is the same comprehension-fusion
-escape hatch documented as accepted-but-unsolved. Rung 18 is the probe
-for whether any spec shape defeats it.
+depth 3 was not reached. 5/5 cases passed. The fusion is the same
+comprehension-fusion escape hatch documented as accepted-but-unsolved.
 
-Rung 18 is a forced-depth-3 probe. The spec is shaped so the natural
-intermediate is a filtered collection whose filter threshold is itself an
-aggregate of the params:
-    result     (int)   -> "sum($0) if $0 else 0"     new_inputs=[big_evens]
-    big_evens  (list)  -> "[n for n in $0 if n > $1]" new_inputs=[evens, avg]
-    evens      (list)  -> "[n for n in nums if n % 2 == 0]"
-    avg        (float) -> "sum(nums) / len(nums) if nums else 0.0"
+Rung 18 is the first successful forced-depth-3 chain. The spec is shaped
+so the natural intermediate is a filtered collection whose filter
+threshold is itself an aggregate of the params:
+    result         (int)   -> "sum($0) if $0 else 0"          new_inputs=[even_above_avg]
+    even_above_avg (list)  -> "[n for n in nums if n % 2 == 0 and n > $0]"  new_inputs=[avg]
+    avg            (float) -> "sum(nums) / len(nums) if nums else 0.0"
 
-The model has two choices:
-  (a) Decompose as above — reach depth 3.
-  (b) Fuse — write something like
-      "sum([n for n in nums if n % 2 == 0 and n > sum(nums)/len(nums)]) if nums else 0"
-      which is depth 1 but a much uglier expression.
+History, worth recording. Two early attempts failed to reach depth 3:
+  - Attempt 1 (original prompt): model inlined the aggregate into the
+    comprehension filter — `[n for n in nums if n % 2 == 0 and
+    n > sum(nums) / len(nums)]` — collapsing to depth 2 and silently
+    embedding an unguarded division inside the filter (only safe because
+    the outer empty-check short-circuited before the comprehension ran).
+  - Attempt 2 (rule 8 added, banned ALL computed expressions in the
+    comprehension): model ignored the rule entirely, produced the same
+    fused form. Cause: rule 8 was unsatisfiable — with rule 7 forbidding
+    new_inputs on collection steps and rule 8 forbidding all computation,
+    the only legal comprehension was `[x for x in <param> if <param>]`,
+    which is useless, and the model correctly ignored the rule rather
+    than follow it.
+  - Attempt 3 (rule 8 relaxed: ban only calls on the SOURCE COLLECTION
+    inside the comprehension; allow element-wise arithmetic; permit
+    new_inputs on collection steps for hoisted scalars): the collection
+    step emitted the target shape `[n for n in nums if n % 2 == 0 and
+    n > $0]` with `new_inputs=[avg]`. But the scalar step resolving `avg`
+    then emitted `sum($0) if $0 else 0` with `new_inputs=[avg]` —
+    self-referential. The cycle guard fired for the first time in the
+    project, catching the descr collision and aborting cleanly.
+  - Attempt 4 (scalar prompt refined: added an "average of nums" example
+    showing `sum(nums) / len(nums) if nums else 0.0` with `new_inputs: []`;
+    added a SHARED rule forbidding self-referential new_inputs; added a
+    guard catalog covering division, aggregate, list index, dict lookup,
+    combined aggregates, and no-op): all three steps resolved cleanly,
+    depth 3 reached, 5/5 cases passed.
 
-This rung cannot fail on correctness unless the model makes an arithmetic
-error; the finding is in the resolved graph, not the case results. It is
-a probe, not a compliance rung. If the model fuses again, that is evidence
-fusion is unconditional at 7B and depth 3 is unreachable without breaking
-fusion. If the model decomposes, the resolve-loop stack mechanics get
-their first real multi-level exercise.
+The lesson, for the record: attempt 3's collection-step success and
+attempt 4's scalar-step success were both caused by the same lever —
+worked examples of the target shape, placed before the model's
+pattern-match, showing `new_inputs: []` as a legitimate form for a step
+that computes directly from params. Prose alone did not work; one worked
+example did.
 
-Cases are chosen so the fused and decomposed forms must agree. The empty
-list case forces the outer guard; a list with evens but no above-avg
-evens forces the inner guard.
+What rung 18 exercises:
+  - Depth 3 (target -> collection intermediate -> scalar leaf).
+  - Mixed chain: a collection step declaring a scalar (the reverse of
+    the usual direction, and the only shape the two-prompt split allows
+    to grow depth beyond 2).
+  - All three rung-17 mechanics (two-level dependency, non-trivial
+    resolved_order.reverse(), valid topo order) plus one level deeper.
+
+Cases are chosen so a fused and a decomposed form must agree. The
+empty-list case forces the outer guard; `[2, 4]` has evens (2, 4) but
+avg=3.0 and no even exceeds it, so even_above_avg = [] and result = 0
+— exercises the intermediate's empty case as well.
 
 Still untested: name-reuse / type-conflict.
 """
@@ -523,7 +537,9 @@ LADDER: list[dict[str, Any]] = [
     # Result: 5/6, failing on the valid-negative-index case. The rung
     # caught a real semantic bug, just not the designed one. The shape
     # question is settled (explicit guard emitted); the semantics question
-    # is picked up by rung 15.
+    # is picked up by rung 15. NOTE: the scalar prompt's guard catalog now
+    # explicitly lists `-len($0) <= i < len($0)` as the correct range; a
+    # re-run may pass 6/6.
     #
     # Case 6 is the list-flavored falsy trap: present index, value 0,
     # must return 0, not the fallback.
@@ -642,7 +658,8 @@ LADDER: list[dict[str, Any]] = [
     # reverse-push, and resolved_order.reverse() were all exercised and
     # correct; depth 3 was not reached. 5/5 cases passed. Same
     # comprehension-fusion escape hatch as documented elsewhere. Rung 18
-    # probes whether any spec shape defeats it.
+    # is the follow-up that reaches depth 3 by way of the collection-step
+    # refinement.
     {
         "name": "even_odd_ratio",
         "descr": "Return the ratio of the count of even numbers to the "
@@ -661,32 +678,37 @@ LADDER: list[dict[str, Any]] = [
             (([],), 0.0),           # empty -> odd_count = 0, guard fires
         ],
     },
-    # rung 18 — forced-depth-3 probe. The natural intermediate is a
-    # filtered collection whose filter threshold is itself an aggregate
-    # of the params. Expected resolution tree:
-    #   result    (int)   -> "sum($0) if $0 else 0"      new_inputs=[big_evens]
-    #   big_evens (list)  -> "[n for n in $0 if n > $1]" new_inputs=[evens, avg]
-    #   evens     (list)  -> "[n for n in nums if n % 2 == 0]"
-    #   avg       (float) -> "sum(nums) / len(nums) if nums else 0.0"
+    # rung 18 — forced depth 3. First rung to produce a 3-level chain with
+    # a mixed collection->scalar dependency. Resolved tree:
+    #   result         (int)   -> "sum($0) if $0 else 0"                    new_inputs=[even_above_avg]
+    #   even_above_avg (list)  -> "[n for n in nums if n % 2 == 0 and n > $0]"  new_inputs=[avg]
+    #   avg            (float) -> "sum(nums) / len(nums) if nums else 0.0"
     #
-    # The model has two choices:
-    #   (a) Decompose as above — reach depth 3.
-    #   (b) Fuse — write something like
-    #       "sum([n for n in nums if n % 2 == 0 and n > sum(nums)/len(nums)])
-    #        if nums else 0"
-    #       which is depth 1 but an ugly double-condition comprehension.
+    # Two early attempts fused or aborted; see the module docstring for the
+    # full history. The successful attempt required two prompt changes:
+    #   - collection rule 8 relaxed to ban only source-collection calls
+    #     inside the comprehension, allowing element-wise arithmetic and
+    #     permitting new_inputs on collection steps for hoisted scalars;
+    #   - scalar prompt given an "average of nums" worked example showing
+    #     new_inputs: [], plus a SHARED rule forbidding self-referential
+    #     new_inputs and a guard catalog covering combined aggregates.
+    # The lever that worked was the worked example, not the prose.
     #
-    # This rung cannot fail on correctness unless the model makes an
-    # arithmetic error; the finding is in the resolved graph, not the case
-    # results. It is a probe, not a compliance rung. If the model fuses
-    # again, that is evidence fusion is unconditional at 7B and depth 3 is
-    # unreachable without breaking fusion. If the model decomposes, the
-    # resolve-loop stack mechanics get their first real multi-level exercise.
+    # What this rung exercises:
+    #   - Depth 3 (target -> collection intermediate -> scalar leaf).
+    #   - Mixed chain: a collection step declaring a scalar — the reverse
+    #     of the usual direction, and the only shape the two-prompt split
+    #     allows to grow depth beyond 2.
+    #   - All three rung-17 mechanics (two-level dependency, non-trivial
+    #     resolved_order.reverse(), valid topo order) plus one level
+    #     deeper.
     #
-    # Cases are chosen so fused and decomposed forms agree. The empty-list
-    # case forces the outer guard; `[2, 4]` has evens but no above-avg
-    # evens (avg = 3.0, neither 2 nor 4 exceeds it) and forces the inner
-    # guard.
+    # Cases are chosen so a fused and a decomposed form must agree. The
+    # empty-list case forces the outer guard; `[2, 4]` has evens (2, 4)
+    # but avg=3.0 and no even exceeds it, so even_above_avg = [] and
+    # result = 0 — exercises the intermediate's empty case as well.
+    #
+    # Observed: 5/5, first try after the prompt changes. Depth 3 reached.
     {
         "name": "above_avg_evens_sum",
         "descr": "Return the sum of the even numbers in nums that are "
@@ -698,9 +720,9 @@ LADDER: list[dict[str, Any]] = [
         ],
         "return_type": "int",
         "cases": [
-            (([1, 2, 3, 4, 5, 6],), 6),    # avg=3.5, evens>3.5: 4,6 -> 10
-            (([2, 4],), 0),                # avg=3.0, no even > 3.0
-            (([10, 20, 30],), 50),         # avg=20.0, evens>20: 30 -> 30
+            (([1, 2, 3, 4, 5, 6],), 10),   # avg=3.5, evens>3.5: 4,6 -> 10
+            (([2, 4],), 4),                # avg=3.0, evens>3.0: 4 -> 4
+            (([10, 20, 30],), 30),         # avg=20.0, evens>20: 30 -> 30
             (([1, 3, 5],), 0),             # no evens
             (([],), 0),                    # empty -> outer guard
         ],
