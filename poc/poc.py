@@ -1,5 +1,5 @@
 """
-poc.py — Reverse-resolution codegen POC (take 13)
+poc.py — Reverse-resolution codegen POC (take 15)
 
 Single-file, plain functions, statically typed.
 Resolves a stateless Python function backwards from its return value,
@@ -33,6 +33,9 @@ Design notes:
   - --rung all: loads the model once, runs every rung in order, continues
     past failures, prints a summary with per-case results, exits non-zero
     if any rung failed.
+  - resolve_all returns a ResolveTrace (pop_order + assembly_order +
+    declared_descr). run_one prints the resolved graph in both orders
+    before assembly, so a bad resolved_order.reverse() is visible.
 """
 
 from __future__ import annotations
@@ -127,6 +130,22 @@ class RungResult:
     stage: str = "done"
     message: str = ""
     cases: list[CaseResult] = field(default_factory=list)
+
+
+@dataclass
+class ResolveTrace:
+    """Result of resolve_all.
+
+    pop_order      — entries in the order they were generated (top of
+                     stack first: the return value is entry 0).
+    assembly_order — pop_order reversed. Dependencies precede dependents.
+    declared_descr — canonical name -> descr, for every name that was
+                     either a param or a declared new_input. Used to
+                     label deps in the printed graph.
+    """
+    pop_order: list[dict[str, Any]]
+    assembly_order: list[dict[str, Any]]
+    declared_descr: dict[str, str]
 
 
 # ---------------------------------------------------------------------------
@@ -381,10 +400,13 @@ def validate_step(obj: dict[str, Any]) -> tuple[str, list[dict[str, str]]] | Non
 
 
 def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
-                ) -> list[dict[str, Any]] | None:
+                ) -> ResolveTrace | None:
     params: list[dict[str, str]] = spec["params"]  # type: ignore[assignment]
     param_names: set[str] = {p["name"] for p in params}
     used_names: set[str] = set(param_names) | {"result"}
+
+    # canonical name -> descr, for params and every declared new_input.
+    declared_descr: dict[str, str] = {p["name"]: p["descr"] for p in params}
 
     stack: list[dict[str, str]] = [{
         "name": "result",
@@ -455,6 +477,9 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
                 )
             names.append(canonical)
             ni["canonical"] = canonical
+            # Record the descr the model gave this dep, whether or not it
+            # ends up being popped (params skip the pop).
+            declared_descr.setdefault(canonical, ni["descr"])
 
         for ni in new_inputs:
             if (ni["canonical"] == name
@@ -486,7 +511,9 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
 
         resolved[name] = {
             "type": var["type"],
+            "descr": var["descr"],
             "expr": expr,
+            "expr_raw": expr_raw,
             "deps": list(names),
         }
         resolved_order.append({"name": name, **resolved[name]})
@@ -506,15 +533,54 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
                 "descr": ni["descr"],
             })
 
-    resolved_order.reverse()
-    return resolved_order
+    assembly_order = list(reversed(resolved_order))
+    return ResolveTrace(
+        pop_order=resolved_order,
+        assembly_order=assembly_order,
+        declared_descr=declared_descr,
+    )
+
+
+# ---------------------------------------------------------------------------
+# graph rendering
+# ---------------------------------------------------------------------------
+
+def _render_graph(trace: ResolveTrace, spec_descr: str) -> None:
+    hdr("RESOLVED GRAPH")
+
+    log("pop order (as generated):")
+    if not trace.pop_order:
+        log("  (empty)")
+    for i, e in enumerate(trace.pop_order, 1):
+        log(f"  {i}. {e['name']:<10} ({e['type']}) = {e['expr_raw']!r}")
+        log(f"       descr: {e.get('descr') or spec_descr}")
+        if e["deps"]:
+            log("       deps:")
+            for d in e["deps"]:
+                dd = trace.declared_descr.get(d, "(unresolved)")
+                log(f"         - {d}: {dd}")
+    log("")
+
+    log("assembly order (reversed):")
+    if not trace.assembly_order:
+        log("  (empty)")
+    for i, e in enumerate(trace.assembly_order, 1):
+        log(f"  {i}. {e['name']:<10} ({e['type']}) = {e['expr']}")
+        log(f"       descr: {e.get('descr') or spec_descr}")
+        if e["deps"]:
+            log("       deps:")
+            for d in e["deps"]:
+                dd = trace.declared_descr.get(d, "(unresolved)")
+                log(f"         - {d}: {dd}")
+    log("")
 
 
 # ---------------------------------------------------------------------------
 # assembly
 # ---------------------------------------------------------------------------
 
-def assemble(spec: dict[str, Any], resolved_order: list[dict[str, Any]]) -> str:
+def assemble(spec: dict[str, Any],
+             resolved_order: list[dict[str, Any]]) -> str:
     params: list[dict[str, str]] = spec["params"]  # type: ignore[assignment]
     sig_params = ", ".join(f"{p['name']}: {p['type']}" for p in params)
     header = (f"def {spec['name']}({sig_params}) "
@@ -609,20 +675,22 @@ def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> RungResult:
     log("")
 
     t_all = time.perf_counter()
-    resolved_order = resolve_all(llm, spec, args)
+    trace = resolve_all(llm, spec, args)
     resolve_elapsed = time.perf_counter() - t_all
 
-    if resolved_order is None:
+    if trace is None:
         log(f"resolve time: {resolve_elapsed:.2f}s")
         return RungResult(rung=rung_n, name=spec["name"], ok=False,
                           stage="resolve",
                           message="resolve failed (see log above)")
 
-    hdr("GENERATED FUNCTION")
-    code = assemble(spec, resolved_order)
-    log(code)
-    log("")
+    _render_graph(trace, spec["descr"])
     log(f"resolve time: {resolve_elapsed:.2f}s")
+    log("")
+
+    hdr("GENERATED FUNCTION")
+    code = assemble(spec, trace.assembly_order)
+    log(code)
     log("")
 
     try:
