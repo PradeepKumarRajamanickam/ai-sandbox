@@ -24,14 +24,14 @@ empty (for aggregates).
 
 Guard / fallback shapes covered:
   - fallback named in prose                 (rungs 4, 5, 6, 7, 10, 11, 13,
-                                              14, 15, 16, 17)
+                                              14, 15, 16, 17, 18)
   - fallback defaulted: "Neither" branch    (rungs 9, 12; both passed first
                                               try — kept as regression for
                                               the type-default path)
   - precondition via "Assume", no guard     (rungs 3, 8)
   - guard on denominator                    (rungs 6, 7, 8, 9, 17)
   - guard on collection being empty         (rungs 3, 4, 5, 10, 11, 12, 16,
-                                              17)
+                                              17, 18)
   - guard on bare param (no $N)             (rung 12)
   - guard on dict-key membership            (rung 13; condition is `k in d`,
                                               not truthiness; failure is
@@ -101,7 +101,29 @@ Guard / fallback shapes covered:
                                               branching tree, and a
                                               non-trivial
                                               resolved_order.reverse().
-                                              See per-rung docstring.)
+                                              Observed: model fused the
+                                              two sibling comprehensions
+                                              inline, so depth 2 with two
+                                              siblings, not depth 3.
+                                              Branching + reverse-push +
+                                              resolved_order.reverse() were
+                                              all exercised; depth 3 was
+                                              not reached.)
+  - forced depth 3                          (rung 18; probe. Spec is
+                                              shaped so the natural
+                                              intermediate is a filtered
+                                              collection whose filter
+                                              threshold is an aggregate of
+                                              the params — a two-level
+                                              dependency the model must
+                                              either inline (producing an
+                                              awkward double-condition
+                                              comprehension) or decompose.
+                                              Empirical: does the model
+                                              reach for the named
+                                              intermediate, or fuse
+                                              again? See per-rung
+                                              docstring.)
 
 Rungs 8 and 9 are twins. Same target, same cases, and the ONLY difference
 is one sentence: rung 8 says "Assume nums contains at least one negative
@@ -200,16 +222,41 @@ What this rung exercises that no prior rung does:
     [result, even_count, evens, odd_count, odds]; reverse yields
     [odds, odd_count, evens, even_count, result] — a valid topo order
     only because the reverse is applied.
-  - Depth 3 (target -> scalar intermediate -> collection leaf).
 
-Note the collection-prompt constraint: collection steps must declare
-new_inputs=[], so collections can only appear as leaves in the tree.
-Depth 3 is the deepest the two-prompt split allows without inlining.
+Observed: the model fused the sibling comprehensions inline —
+    n_odd  = len([x for x in nums if x % 2 != 0])
+    n_even = len([x for x in nums if x % 2 == 0])
+    result = n_even / n_odd if n_odd else 0.0
+— so the tree was depth 2 with two siblings, not depth 3. Branching,
+reverse-push, and resolved_order.reverse() were all exercised and correct;
+depth 3 was not reached. The fusion is the same comprehension-fusion
+escape hatch documented as accepted-but-unsolved. Rung 18 is the probe
+for whether any spec shape defeats it.
 
-Case 2 ([2,4] -> 0.0) is the guard-on-denominator case (odd_count=0).
-Case 3 ([1,3,5] -> 0.0) is the legitimate-zero-numerator case: the ratio
-really is 0/3, not a fallback, but the value coincides with the fallback
-so it does not distinguish. Kept as a shape check.
+Rung 18 is a forced-depth-3 probe. The spec is shaped so the natural
+intermediate is a filtered collection whose filter threshold is itself an
+aggregate of the params:
+    result     (int)   -> "sum($0) if $0 else 0"     new_inputs=[big_evens]
+    big_evens  (list)  -> "[n for n in $0 if n > $1]" new_inputs=[evens, avg]
+    evens      (list)  -> "[n for n in nums if n % 2 == 0]"
+    avg        (float) -> "sum(nums) / len(nums) if nums else 0.0"
+
+The model has two choices:
+  (a) Decompose as above — reach depth 3.
+  (b) Fuse — write something like
+      "sum([n for n in nums if n % 2 == 0 and n > sum(nums)/len(nums)]) if nums else 0"
+      which is depth 1 but a much uglier expression.
+
+This rung cannot fail on correctness unless the model makes an arithmetic
+error; the finding is in the resolved graph, not the case results. It is
+a probe, not a compliance rung. If the model fuses again, that is evidence
+fusion is unconditional at 7B and depth 3 is unreachable without breaking
+fusion. If the model decomposes, the resolve-loop stack mechanics get
+their first real multi-level exercise.
+
+Cases are chosen so the fused and decomposed forms must agree. The empty
+list case forces the outer guard; a list with evens but no above-avg
+evens forces the inner guard.
 
 Still untested: name-reuse / type-conflict.
 """
@@ -587,25 +634,15 @@ LADDER: list[dict[str, Any]] = [
     #   odd_count  (int)   -> "len($0) if $0 else 0"    new_inputs=[odds]
     #   odds       (list)  -> "[n for n in nums if n % 2 == 1]"
     #
-    # What this rung exercises that no prior rung does:
-    #   - Two new_inputs in one step. Tests the reverse-push so that
-    #     even_count pops before odd_count (LIFO).
-    #   - Branching tree. After even_count resolves, odd_count is still
-    #     pending; its subtree (odds) is pushed and popped after evens.
-    #   - resolved_order.reverse(). Pop order is
-    #     [result, even_count, evens, odd_count, odds]; reverse yields
-    #     [odds, odd_count, evens, even_count, result] — a valid topo
-    #     order only because the reverse is applied.
-    #   - Depth 3 (target -> scalar intermediate -> collection leaf).
-    #
-    # Note the collection-prompt constraint: collection steps must declare
-    # new_inputs=[], so collections can only appear as leaves in the tree.
-    # Depth 3 is the deepest the two-prompt split allows without inlining.
-    #
-    # Case 2 ([2,4] -> 0.0) is the guard-on-denominator case (odd_count=0).
-    # Case 3 ([1,3,5] -> 0.0) is the legitimate-zero-numerator case: the
-    # ratio really is 0/3, not a fallback, but the value coincides with
-    # the fallback so it does not distinguish. Kept as a shape check.
+    # Observed: the model fused the sibling comprehensions inline —
+    #   n_odd  = len([x for x in nums if x % 2 != 0])
+    #   n_even = len([x for x in nums if x % 2 == 0])
+    #   result = n_even / n_odd if n_odd else 0.0
+    # — so the tree was depth 2 with two siblings, not depth 3. Branching,
+    # reverse-push, and resolved_order.reverse() were all exercised and
+    # correct; depth 3 was not reached. 5/5 cases passed. Same
+    # comprehension-fusion escape hatch as documented elsewhere. Rung 18
+    # probes whether any spec shape defeats it.
     {
         "name": "even_odd_ratio",
         "descr": "Return the ratio of the count of even numbers to the "
@@ -622,6 +659,50 @@ LADDER: list[dict[str, Any]] = [
             (([1, 3, 5],), 0.0),    # even_count = 0, legit 0/3
             (([1, 2, 3],), 1/2),
             (([],), 0.0),           # empty -> odd_count = 0, guard fires
+        ],
+    },
+    # rung 18 — forced-depth-3 probe. The natural intermediate is a
+    # filtered collection whose filter threshold is itself an aggregate
+    # of the params. Expected resolution tree:
+    #   result    (int)   -> "sum($0) if $0 else 0"      new_inputs=[big_evens]
+    #   big_evens (list)  -> "[n for n in $0 if n > $1]" new_inputs=[evens, avg]
+    #   evens     (list)  -> "[n for n in nums if n % 2 == 0]"
+    #   avg       (float) -> "sum(nums) / len(nums) if nums else 0.0"
+    #
+    # The model has two choices:
+    #   (a) Decompose as above — reach depth 3.
+    #   (b) Fuse — write something like
+    #       "sum([n for n in nums if n % 2 == 0 and n > sum(nums)/len(nums)])
+    #        if nums else 0"
+    #       which is depth 1 but an ugly double-condition comprehension.
+    #
+    # This rung cannot fail on correctness unless the model makes an
+    # arithmetic error; the finding is in the resolved graph, not the case
+    # results. It is a probe, not a compliance rung. If the model fuses
+    # again, that is evidence fusion is unconditional at 7B and depth 3 is
+    # unreachable without breaking fusion. If the model decomposes, the
+    # resolve-loop stack mechanics get their first real multi-level exercise.
+    #
+    # Cases are chosen so fused and decomposed forms agree. The empty-list
+    # case forces the outer guard; `[2, 4]` has evens but no above-avg
+    # evens (avg = 3.0, neither 2 nor 4 exceeds it) and forces the inner
+    # guard.
+    {
+        "name": "above_avg_evens_sum",
+        "descr": "Return the sum of the even numbers in nums that are "
+                 "greater than the average of nums, or 0 if there are "
+                 "none.",
+        "params": [
+            {"name": "nums", "type": "list[int]",
+             "descr": "list of integers"},
+        ],
+        "return_type": "int",
+        "cases": [
+            (([1, 2, 3, 4, 5, 6],), 6),    # avg=3.5, evens>3.5: 4,6 -> 10
+            (([2, 4],), 0),                # avg=3.0, no even > 3.0
+            (([10, 20, 30],), 50),         # avg=20.0, evens>20: 30 -> 30
+            (([1, 3, 5],), 0),             # no evens
+            (([],), 0),                    # empty -> outer guard
         ],
     },
 ]

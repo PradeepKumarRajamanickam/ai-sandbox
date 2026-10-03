@@ -4,7 +4,8 @@ prompts.py — Static prompt material for the reverse-resolution codegen POC.
 Two system prompts, routed by target type:
 
   SYSTEM_PROMPT_COLLECTION — target has a collection type. The expression
-      IS the comprehension; new_inputs is [].
+      IS the comprehension. new_inputs may declare scalar values the
+      comprehension needs (e.g. a hoisted average).
 
   SYSTEM_PROMPT_SCALAR — target has a scalar type. No comprehensions,
       no generator expressions. Every operation that can fail on empty
@@ -53,13 +54,40 @@ RULES
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT_COLLECTION: str = SHARED_RULES + r"""
-7. The target is a COLLECTION. The expression IS the comprehension. new_inputs is [].
-       target: "characters in text that are letters"  ->  "[c for c in text if c.isalpha()]"
+7. The target is a COLLECTION. The expression IS the comprehension.
 
-8. FORMAT (structure only — do not copy expressions or names):
-  params: text: str
-  target: result: list[str] = words in text that are lowercase
-  output: {"expression": "[w for w in text.split() if w.islower()]", "new_inputs": []}
+8. SCOPE. The comprehension operates on elements, one at a time. The iterable, the element expression, and each filter condition may reference:
+     - the element variable you introduced (e.g. n, w, x)
+     - function params (e.g. nums, threshold)
+     - literals (e.g. 2, 0, "a")
+     - $N values you declared in new_inputs
+
+   They may NOT call a function on the SOURCE COLLECTION inside the comprehension. No sum(nums), len(nums), max(nums), min(nums), sorted(nums), nums.count(...) anywhere inside the brackets. Those values are the same for every element — they are not per-element, and they do not belong in a comprehension.
+
+   If the comprehension needs a value derived from the whole source collection (an average, a threshold, a count, a total), declare that value as a new_input and use $N. new_inputs on a collection step is for these hoisted scalar values.
+
+   Element-wise operations are FINE: n % 2 == 0, n > 0, w.islower(), len(w) > 3, x in allowed. These are per-element and are what comprehensions are for.
+
+   Examples of legal comprehension shapes (structure only — do not copy names):
+       params: nums: list[int]
+       target: evens: list[int] = the even numbers in nums
+       output: {"expression": "[n for n in nums if n % 2 == 0]", "new_inputs": []}
+
+       params: nums: list[int]
+       target: big: list[int] = the numbers in nums greater than the average of nums
+       output: {"expression": "[n for n in nums if n > $0]",
+                "new_inputs": [{"var_name": "avg", "type": "float",
+                                "descr": "average of nums"}]}
+
+   One forbidden shape, for contrast:
+       [n for n in nums if n > sum(nums) / len(nums)]   # aggregate inside the filter
+
+9. FORMAT (structure only — do not copy expressions or names):
+  params: nums: list[int]
+  target: result: list[int] = even numbers in nums that are greater than the average of nums
+  output: {"expression": "[n for n in nums if n % 2 == 0 and n > $0]",
+           "new_inputs": [{"var_name": "avg", "type": "float",
+                           "descr": "average of nums"}]}
 
 OUTPUT
 Strict JSON only, no prose, no markdown fences. The value of "expression" is a double-quoted string:
