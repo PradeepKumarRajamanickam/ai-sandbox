@@ -113,10 +113,12 @@ SYSTEM_PROMPT_SCALAR: str = SHARED_RULES + r"""
          guard on the collection.
          Emit: `<op>($0) if $0 else FB`
 
-     - List index `$0[i]`:
-         guard on the index range. Python allows negative indices, so the
-         valid range is `-len($0) <= i < len($0)`.
-         Emit: `$0[i] if -len($0) <= i < len($0) else FB`
+     - List index (`$0[k]`):
+         guard the index against the collection's bounds. The spec may
+         define its own indexing convention (1-based, from-the-end, a
+         position rather than a raw Python index), so guard on whatever
+         value determines validity for the spec — not on the syntactic
+         index expression you happen to write.
 
      - Dict lookup `$0[k]`:
          guard on key membership.
