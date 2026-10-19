@@ -47,6 +47,7 @@ from typing import Any
 
 from llama_cpp import Llama
 
+from assembly import assemble, check_syntax
 from graph import render_graph
 from ladder import LADDER, build_spec
 from llm import load_model
@@ -59,26 +60,6 @@ from poc_logging import (
 )
 from poc_types import CaseResult, RungResult
 from resolve import resolve_all
-
-
-# ---------------------------------------------------------------------------
-# assembly
-# ---------------------------------------------------------------------------
-
-def assemble(spec: dict[str, Any],
-             resolved_order: list[dict[str, Any]]) -> str:
-    params: list[dict[str, str]] = spec["params"]  # type: ignore[assignment]
-    sig_params = ", ".join(f"{p['name']}: {p['type']}" for p in params)
-    header = (f"def {spec['name']}({sig_params}) "
-              f"-> {spec['return_type']}:")
-    lines: list[str] = [header]
-    if not resolved_order:
-        lines.append("    pass")
-    else:
-        for entry in resolved_order:
-            lines.append(f"    {entry['name']} = {entry['expr']}")
-        lines.append("    return result")
-    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -180,17 +161,16 @@ def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> RungResult:
     log("")
 
     hdr("GENERATED FUNCTION")
-    code = assemble(spec, trace.assembly_order)
+    code = assemble(spec, trace)
     log(code)
     log("")
 
-    try:
-        compile(code, "<generated>", "exec")
-        log("syntax check: OK")
-    except SyntaxError as e:
-        log(f"syntax check: FAILED — {e}")
+    err = check_syntax(code)
+    if err is not None:
+        log(f"syntax check: FAILED — {err}")
         return RungResult(rung=rung_n, name=spec["name"], ok=False,
-                          stage="syntax", message=str(e))
+                          stage="syntax", message=err)
+    log("syntax check: OK")
 
     cases = spec.get("cases", [])
     if not cases:
