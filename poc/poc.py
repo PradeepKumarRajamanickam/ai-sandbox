@@ -51,13 +51,15 @@ from cases import run_cases
 from graph import render_graph
 from ladder import LADDER, build_spec
 from llm import load_model
-from poc_logging import (
-    SEP_FINAL,
-    hdr,
-    hr,
-    log,
-)
+from poc_logging import hdr, log
 from poc_types import RungResult
+from report import (
+    build_rung_result,
+    render_emitted_code,
+    render_rung_footer,
+    render_rung_header,
+    render_summary,
+)
 from resolve import resolve_all
 
 
@@ -67,14 +69,7 @@ from resolve import resolve_all
 
 def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> RungResult:
     spec = build_spec(rung_n)
-
-    hdr(f"RUNG {rung_n}/{len(LADDER)} — {spec['name']}")
-    log(f"descr:       {spec['descr']}")
-    for p in spec["params"]:  # type: ignore[union-attr]
-        log(f"param:       {p['name']}: {p['type']} — {p['descr']}")
-    log(f"return_type: {spec['return_type']}")
-    log(f"cases:       {len(spec.get('cases', []))}")
-    log("")
+    render_rung_header(rung_n, len(LADDER), spec)
 
     t_all = time.perf_counter()
     trace = resolve_all(
@@ -87,71 +82,39 @@ def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> RungResult:
 
     if trace is None:
         log(f"resolve time: {resolve_elapsed:.2f}s")
-        return RungResult(rung=rung_n, name=spec["name"], ok=False,
-                          stage="resolve",
-                          message="resolve failed (see log above)")
+        return build_rung_result(
+            rung_n, spec["name"], ok=False, stage="resolve",
+            message="resolve failed (see log above)",
+        )
 
     render_graph(trace)
     log(f"resolve time: {resolve_elapsed:.2f}s")
     log("")
 
-    hdr("GENERATED FUNCTION")
     code = assemble(spec, trace)
-    log(code)
-    log("")
+    render_emitted_code(code)
 
     err = check_syntax(code)
     if err is not None:
         log(f"syntax check: FAILED — {err}")
-        return RungResult(rung=rung_n, name=spec["name"], ok=False,
-                          stage="syntax", message=err)
+        return build_rung_result(
+            rung_n, spec["name"], ok=False, stage="syntax", message=err,
+        )
     log("syntax check: OK")
 
     cases = spec.get("cases", [])
     if not cases:
-        return RungResult(rung=rung_n, name=spec["name"], ok=True,
-                          stage="done")
+        return build_rung_result(rung_n, spec["name"], ok=True, stage="done")
 
     hdr("CASES")
     case_results = run_cases(code, spec["name"], cases)
     passed = sum(1 for c in case_results if c.passed)
     total = len(case_results)
-    hr(SEP_FINAL[0])
-    log(f"cases: {passed}/{total} passed")
-
-    return RungResult(
-        rung=rung_n, name=spec["name"], ok=(passed == total),
+    render_rung_footer(passed, total)
+    return build_rung_result(
+        rung_n, spec["name"], ok=(passed == total),
         stage="cases", cases=case_results,
     )
-
-
-# ---------------------------------------------------------------------------
-# summary rendering
-# ---------------------------------------------------------------------------
-
-def _render_rung_block(r: RungResult) -> None:
-    mark = "✓" if r.ok else "✗"
-
-    if r.stage == "resolve":
-        log(f" {mark} rung {r.rung}: {r.name}  (failed at resolve)")
-        return
-    if r.stage == "syntax":
-        log(f" {mark} rung {r.rung}: {r.name}  (syntax error: {r.message})")
-        return
-
-    if not r.cases:
-        log(f" {mark} rung {r.rung}: {r.name}  (no cases)")
-        return
-
-    log(f" {mark} rung {r.rung}: {r.name}")
-    for c in r.cases:
-        log(f"  - {c.label(r.name)}")
-
-
-def render_summary(results: list[RungResult]) -> None:
-    hdr("SUMMARY")
-    for r in results:
-        _render_rung_block(r)
 
 
 # ---------------------------------------------------------------------------
