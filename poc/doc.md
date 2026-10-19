@@ -21,12 +21,28 @@ A resolution stack is initialised with a root target. At each iteration a target
 
 Because the per-step context excludes preceding expressions, its size is bounded by the specification and the target alone and does not grow with dependency depth. Peak working set is thereby bounded at a constant independent of chain length, permitting generation on hardware whose memory cannot accommodate the single-pass equivalent, at the cost of a number of sequential inferences that grows with the chain.
 TECHNICAL EFFECTS
-Effect	Mechanism	Metric
-Bounded peak working set	Per-step context excludes all preceding expressions	max per-step prompt tokens and max KV-cache occupancy, plotted against chain depth (flat line)
-Generation beyond the model's context window	Bounded per-step context	pass rate on specifications exceeding the window, where single-pass yields nothing
-Confined erroneous output	One expression per iteration; type-routed instructions; cycle guard; syntax check	syntax-error rate; test pass rate; undeclared-identifier rate
-Deployability at equal accuracy on memory-constrained hardware	Bounded working set	pass rate vs. parameter count, both arms
-Reported, not claimed: total tokens per function and wall-clock latency, both of which may increase relative to single-pass generation	N sequential inferences	total tokens; median and p95 elapsed time
+
+## TECHNICAL EFFECTS
+
+| # | Effect | Mechanism (cause in the claims) | Metric | Single-pass baseline | Present method | Result |
+|---|---|---|---|---|---|---|
+| E1 | **Bounded peak working set** | Per-step input context excludes all expressions from preceding iterations (claim 1(c)(iii)) | Maximum prompt tokens per inference, and maximum KV-cache occupancy in MB, each plotted against dependency-chain depth | Grows with specification length; [max tokens = ___; max KV = ___ MB] | Constant in depth; [max tokens = ___; max KV = ___ MB] | Flat line; bound = [___] tokens / [___] MB, independent of depth 1..[N] |
+| E2 | **Generation beyond the model's context window** | Bounded per-step context (claim 1(c)(iii)) | Test-case pass rate on specifications whose single-pass prompt exceeds the model's context window | [0% — no valid program generated; spec exceeds window] | [___% pass rate] | Method generates passing programs where single-pass yields none |
+| E3 | **Confined erroneous output** | One expression per iteration (1(c)(v)); type routing (1(c)(ii)); cycle guard (1(c)(vii)); syntax check (1(f)) | Syntax-error rate; test-case pass rate; rate of references to undeclared or non-existent symbols | [___% syntax error; ___% pass; ___ undeclared refs/function] | [___% syntax error; ___% pass; ___ undeclared refs/function] | [___] |
+| E4 | **Deployability at equal accuracy on memory-constrained hardware** | Bounded working set (E1) | Pass rate versus model parameter count, both arms, at matched pass rate | [model size ___ reaches ___% pass; peak residency ___ MB] | [model size ___ reaches ___% pass; peak residency ___ MB] | Equal pass rate at [___×] lower parameter count and [___×] lower peak residency |
+| E5 | **Reduced redundant computation** | Internal index populated during resolution (claim 19); record merging (claim 15) | Duplicate-record count per function, before and after normalisation; retrieval hit rate | n/a | [___ duplicates before; ___ after; ___% hit rate] | [___] |
+
+### Reported but not claimed
+
+The following are disclosed as costs of the method and are not relied upon as technical effects.
+
+| Quantity | Direction | Measurement |
+|---|---|---|
+| Total tokens per function | May increase — N sequential inferences replace one | [___ tokens] vs [___ tokens] single-pass |
+| Wall-clock latency (median / p95) | May increase — inferences are strictly sequential along the dependency chain | [___ s / ___ s] vs [___ s] single-pass |
+| Total energy | Indeterminate | [___] vs [___] |
+
+
 DETAILED DESCRIPTION
 Definitions
 
