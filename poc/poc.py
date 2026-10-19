@@ -41,8 +41,6 @@ Design notes:
 from __future__ import annotations
 
 import argparse
-import json
-import re
 import sys
 import time
 from typing import Any
@@ -50,6 +48,7 @@ from typing import Any
 from llama_cpp import Llama
 
 from ladder import LADDER, build_spec
+from llm import get_step, load_model
 from names import pick_unique_name
 from placeholders import substitute_placeholders
 from poc_logging import (
@@ -61,8 +60,6 @@ from poc_logging import (
     log_abort,
     log_error,
     log_prompt,
-    log_reply,
-    log_timing,
     log_warn,
 )
 from poc_types import (
@@ -79,12 +76,8 @@ from user_prompt import build_user_prompt
 # constants
 # ---------------------------------------------------------------------------
 
-MAX_NEW_INPUTS: int = 3
-ASSIGN_RE: re.Pattern[str] = re.compile(r"(?<![=!<>:])=(?!=)")
-
-
 # ---------------------------------------------------------------------------
-# logging helpers
+# resolve loop
 # ---------------------------------------------------------------------------
 
 def step_hdr(n: int, var: dict[str, str], params: list[dict[str, str]],
@@ -104,110 +97,6 @@ def step_hdr(n: int, var: dict[str, str], params: list[dict[str, str]],
 # ---------------------------------------------------------------------------
 # llm
 # ---------------------------------------------------------------------------
-
-def load_model(args: argparse.Namespace) -> Llama:
-    log(f"loading model: {args.model}")
-    log(f"  n_ctx={args.n_ctx}  n_gpu_layers={args.n_gpu_layers}  "
-        f"temperature={args.temperature}")
-    t0 = time.perf_counter()
-    llm = Llama(
-        model_path=args.model,
-        n_ctx=args.n_ctx,
-        n_gpu_layers=args.n_gpu_layers,
-        verbose=False,
-    )
-    elapsed = time.perf_counter() - t0
-    log(f"model loaded in {elapsed:.2f}s.")
-    log("")
-    return llm
-
-
-def call_llm(llm: Llama, system: str, user: str,
-             temperature: float) -> tuple[str, int | None, int | None, float]:
-    t0 = time.perf_counter()
-    resp: dict[str, Any] = llm.create_chat_completion(
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        temperature=temperature,
-    )
-    elapsed = time.perf_counter() - t0
-    content: str = resp["choices"][0]["message"]["content"]
-    usage = resp.get("usage") or {}
-    pt = usage.get("prompt_tokens")
-    ct = usage.get("completion_tokens")
-    return content, pt, ct, elapsed
-
-
-def extract_json(text: str) -> dict[str, Any] | None:
-    start = text.find("{")
-    if start == -1:
-        return None
-    depth = 0
-    in_str = False
-    esc = False
-    for i in range(start, len(text)):
-        ch = text[i]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                block = text[start:i + 1]
-                try:
-                    obj = json.loads(block)
-                except json.JSONDecodeError:
-                    return None
-                if isinstance(obj, dict):
-                    return obj
-                return None
-    return None
-
-
-# ---------------------------------------------------------------------------
-# resolve loop
-# ---------------------------------------------------------------------------
-
-def validate_step(obj: dict[str, Any]) -> tuple[str, list[dict[str, str]]] | None:
-    expr = obj.get("expression")
-    if not isinstance(expr, str) or not expr.strip():
-        return None
-    expr = expr.strip()
-    if "\n" in expr:
-        return None
-    if expr.startswith("return "):
-        return None
-    if ASSIGN_RE.search(expr):
-        return None
-    new_inputs = obj.get("new_inputs", [])
-    if not isinstance(new_inputs, list):
-        return None
-    if len(new_inputs) > MAX_NEW_INPUTS:
-        return None
-    cleaned: list[dict[str, str]] = []
-    for ni in new_inputs:
-        if not isinstance(ni, dict):
-            return None
-        name = ni.get("var_name")
-        typ = ni.get("type")
-        descr = ni.get("descr")
-        if not all(isinstance(x, str) and x.strip()
-                   for x in (name, typ, descr)):
-            return None
-        cleaned.append({"var_name": name, "type": typ, "descr": descr})
-    return expr, cleaned
-
 
 def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
                 ) -> ResolveTrace | None:
@@ -255,24 +144,15 @@ def resolve_all(llm: Llama, spec: dict[str, Any], args: argparse.Namespace
         log_prompt("USER PROMPT", user)
         log("  → asking model...")
 
-        raw, pt, ct, elapsed = call_llm(llm, system, user, args.temperature)
-
-        log_timing(elapsed, pt, ct)
-        log_reply(raw, args.verbose)
-
-        obj = extract_json(raw)
-        if obj is None:
-            log_error("JSON parse failed (no valid {...} found)")
-            log_abort("could not parse model output")
+        outcome = get_step(
+            llm, system, user,
+            temperature=args.temperature, verbose=args.verbose,
+        )
+        if not outcome.ok:
+            log_abort(outcome.reason)
             return None
 
-        parsed = validate_step(obj)
-        if parsed is None:
-            log_error("validation failed (expression/new_inputs malformed)")
-            log_abort("invalid step output")
-            return None
-
-        expr_raw, new_inputs = parsed
+        expr_raw, new_inputs = outcome.expr, outcome.new_inputs
 
         names: list[str] = []
         for i, ni in enumerate(new_inputs):
@@ -594,7 +474,7 @@ def main() -> None:
     args = parse_args()
     rung_arg = parse_rung_arg(args.rung)
 
-    llm = load_model(args)
+    llm = load_model(args.model, args.n_ctx, args.n_gpu_layers, args.temperature)
 
     if rung_arg == "all":
         hdr(f"LADDER RUN — {len(LADDER)} rungs")

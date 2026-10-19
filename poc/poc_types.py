@@ -76,3 +76,15 @@ class ResolveTrace:
     assembly_order: list[dict[str, Any]]
     declared_descr: dict[str, str]
     target_descr: str
+
+
+@dataclass
+class StepOutcome:
+    ok: bool
+    stage: str
+    reason: str
+    elapsed: float
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    expr: str = ""
+    new_inputs: list[dict[str, str]] = field(default_factory=list)
