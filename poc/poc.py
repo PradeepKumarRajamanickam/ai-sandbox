@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import keyword
 import re
 import sys
 import time
@@ -52,6 +51,21 @@ from typing import Any
 from llama_cpp import Llama
 
 from ladder import LADDER, build_spec
+from names import pick_unique_name
+from placeholders import substitute_placeholders
+from poc_logging import (
+    SEP_FINAL,
+    SEP_STEP,
+    hdr,
+    hr,
+    log,
+    log_abort,
+    log_error,
+    log_prompt,
+    log_reply,
+    log_timing,
+    log_warn,
+)
 from prompts import SYSTEM_PROMPT_COLLECTION, SYSTEM_PROMPT_SCALAR
 
 
@@ -59,17 +73,8 @@ from prompts import SYSTEM_PROMPT_COLLECTION, SYSTEM_PROMPT_SCALAR
 # constants
 # ---------------------------------------------------------------------------
 
-SEP_STEP: str = "─" * 60
-SEP_FINAL: str = "═" * 60
 MAX_NEW_INPUTS: int = 3
-PLACEHOLDER_RE: re.Pattern[str] = re.compile(r"\$(\d+)")
 ASSIGN_RE: re.Pattern[str] = re.compile(r"(?<![=!<>:])=(?!=)")
-RESERVED_NAMES: set[str] = {
-    "sum", "len", "min", "max", "abs", "int", "float", "str", "list",
-    "dict", "set", "tuple", "bool", "bytes", "filter", "map", "zip",
-    "range", "enumerate", "sorted", "reversed", "any", "all", "print",
-    "round", "pow", "divmod",
-}
 COLLECTION_PREFIXES: tuple[str, ...] = ("list", "set", "tuple", "dict")
 
 
@@ -152,20 +157,6 @@ class ResolveTrace:
 # logging helpers
 # ---------------------------------------------------------------------------
 
-def log(msg: str = "") -> None:
-    print(msg, flush=True)
-
-
-def hr(char: str = "─", width: int = 60) -> None:
-    log(char * width)
-
-
-def hdr(title: str) -> None:
-    hr("═")
-    log(title)
-    hr("═")
-
-
 def step_hdr(n: int, var: dict[str, str], params: list[dict[str, str]],
              resolved: dict[str, dict[str, Any]],
              prompt_name: str) -> None:
@@ -178,49 +169,6 @@ def step_hdr(n: int, var: dict[str, str], params: list[dict[str, str]],
     log(f"         resolved so far: {rlist}")
     log(f"         prompt: {prompt_name}")
     log("")
-
-
-def log_prompt(label: str, text: str) -> None:
-    log(f"  ── {label} ──")
-    for line in text.splitlines() or [""]:
-        log(f"      {line}")
-    log("")
-
-
-def log_reply(raw: str, verbose: bool) -> None:
-    log(f"  ← model replied ({len(raw)} chars)")
-    if verbose:
-        log("  raw:")
-        for line in raw.splitlines() or [""]:
-            log(f"      {line}")
-    log("")
-
-
-def log_timing(elapsed: float, prompt_tokens: int | None,
-               completion_tokens: int | None) -> None:
-    parts = [f"elapsed: {elapsed:.2f}s"]
-    if prompt_tokens is not None:
-        parts.append(f"prompt_tokens: {prompt_tokens}")
-    if completion_tokens is not None:
-        parts.append(f"completion_tokens: {completion_tokens}")
-    if completion_tokens and elapsed > 0:
-        parts.append(f"tok/s: {completion_tokens / elapsed:.1f}")
-    log("  ⏱  " + "  ".join(parts))
-    log("")
-
-
-def log_error(msg: str) -> None:
-    log(f"  ✗ {msg}")
-
-
-def log_warn(msg: str) -> None:
-    log(f"  ⚠ {msg}")
-
-
-def log_abort(msg: str) -> None:
-    hr("─")
-    log(f"ABORT: {msg}")
-    hr("─")
 
 
 # ---------------------------------------------------------------------------
@@ -250,45 +198,6 @@ def build_user_prompt(spec: dict[str, Any], var: dict[str, str],
     lines.append(f"  type: {var['type']}")
     lines.append(f"  descr: {var['descr']}")
     return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# names
-# ---------------------------------------------------------------------------
-
-def sanitize_name(suggested: str, fallback: str) -> str:
-    cleaned = "".join(
-        c if (c.isalnum() or c == "_") else "_" for c in suggested.strip()
-    )
-    if not cleaned or cleaned[0].isdigit():
-        return fallback
-    return cleaned
-
-
-def pick_unique_name(suggested: str, used: set[str], fallback: str) -> str:
-    base = sanitize_name(suggested, fallback)
-    candidate = base
-    i = 1
-    while (candidate in used
-           or keyword.iskeyword(candidate)
-           or candidate in RESERVED_NAMES):
-        candidate = f"{base}_{i}"
-        i += 1
-    used.add(candidate)
-    return candidate
-
-
-def substitute_placeholders(
-    expr: str, names: list[str]
-) -> tuple[str, str | None]:
-    for m in PLACEHOLDER_RE.finditer(expr):
-        idx = int(m.group(1))
-        if idx >= len(names):
-            return expr, (f"expression references ${idx} but only "
-                          f"{len(names)} new_inputs listed")
-    def repl(m: re.Match[str]) -> str:
-        return names[int(m.group(1))]
-    return PLACEHOLDER_RE.sub(repl, expr), None
 
 
 # ---------------------------------------------------------------------------
