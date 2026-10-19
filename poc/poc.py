@@ -42,84 +42,13 @@ from __future__ import annotations
 
 import argparse
 import sys
-import time
 
-from llama_cpp import Llama
-
-from assembly import assemble, check_syntax
-from cases import run_cases
-from graph import render_graph
-from ladder import LADDER, build_spec
+from ladder import LADDER
 from llm import load_model
-from poc_logging import hdr, log
-from poc_types import RungResult
-from report import (
-    build_rung_result,
-    render_emitted_code,
-    render_rung_footer,
-    render_rung_header,
-    render_summary,
-)
-from resolve import resolve_all
+from poc_logging import log
+from report import render_summary
+from run import run_ladder, run_one
 
-
-# ---------------------------------------------------------------------------
-# run one rung
-# ---------------------------------------------------------------------------
-
-def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> RungResult:
-    spec = build_spec(rung_n)
-    render_rung_header(rung_n, len(LADDER), spec)
-
-    t_all = time.perf_counter()
-    trace = resolve_all(
-        llm, spec,
-        temperature=args.temperature,
-        max_lines=args.max_lines,
-        verbose=args.verbose,
-    )
-    resolve_elapsed = time.perf_counter() - t_all
-
-    if trace is None:
-        log(f"resolve time: {resolve_elapsed:.2f}s")
-        return build_rung_result(
-            rung_n, spec["name"], ok=False, stage="resolve",
-            message="resolve failed (see log above)",
-        )
-
-    render_graph(trace)
-    log(f"resolve time: {resolve_elapsed:.2f}s")
-    log("")
-
-    code = assemble(spec, trace)
-    render_emitted_code(code)
-
-    err = check_syntax(code)
-    if err is not None:
-        log(f"syntax check: FAILED — {err}")
-        return build_rung_result(
-            rung_n, spec["name"], ok=False, stage="syntax", message=err,
-        )
-    log("syntax check: OK")
-
-    cases = spec.get("cases", [])
-    if not cases:
-        return build_rung_result(rung_n, spec["name"], ok=True, stage="done")
-
-    hdr("CASES")
-    case_results = run_cases(code, spec["name"], cases)
-    passed = sum(1 for c in case_results if c.passed)
-    total = len(case_results)
-    render_rung_footer(passed, total)
-    return build_rung_result(
-        rung_n, spec["name"], ok=(passed == total),
-        stage="cases", cases=case_results,
-    )
-
-
-# ---------------------------------------------------------------------------
-# main
-# ---------------------------------------------------------------------------
 
 def parse_rung_arg(raw: str) -> int | str:
     if raw.strip().lower() == "all":
@@ -152,17 +81,17 @@ def main() -> None:
     args = parse_args()
     rung_arg = parse_rung_arg(args.rung)
 
-    llm = load_model(args.model, args.n_ctx, args.n_gpu_layers, args.temperature)
+    llm = load_model(
+        args.model, args.n_ctx, args.n_gpu_layers, args.temperature,
+    )
 
     if rung_arg == "all":
-        hdr(f"LADDER RUN — {len(LADDER)} rungs")
-        t_all = time.perf_counter()
-        results: list[RungResult] = []
-        for n in range(1, len(LADDER) + 1):
-            results.append(run_one(llm, n, args))
-            log("")
-        total_elapsed = time.perf_counter() - t_all
-
+        results, total_elapsed = run_ladder(
+            llm,
+            temperature=args.temperature,
+            max_lines=args.max_lines,
+            verbose=args.verbose,
+        )
         render_summary(results)
         passed = sum(1 for r in results if r.ok)
         log("")
@@ -171,10 +100,16 @@ def main() -> None:
         if passed != len(results):
             sys.exit(1)
     else:
-        result = run_one(llm, rung_arg, args)
+        result = run_one(
+            llm, rung_arg,
+            temperature=args.temperature,
+            max_lines=args.max_lines,
+            verbose=args.verbose,
+        )
         if not result.ok:
             sys.exit(1)
 
 
 if __name__ == "__main__":
     main()
+
