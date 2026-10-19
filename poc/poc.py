@@ -47,6 +47,7 @@ from typing import Any
 
 from llama_cpp import Llama
 
+from graph import render_graph
 from ladder import LADDER, build_spec
 from llm import load_model
 from poc_logging import (
@@ -56,42 +57,8 @@ from poc_logging import (
     log,
     log_error,
 )
-from poc_types import CaseResult, ResolveTrace, RungResult
+from poc_types import CaseResult, RungResult
 from resolve import resolve_all
-
-
-# ---------------------------------------------------------------------------
-# graph rendering
-# ---------------------------------------------------------------------------
-
-def _render_graph(trace: ResolveTrace, spec_descr: str) -> None:
-    hdr("RESOLVED GRAPH")
-
-    log("pop order (as generated):")
-    if not trace.pop_order:
-        log("  (empty)")
-    for i, e in enumerate(trace.pop_order, 1):
-        log(f"  {i}. {e['name']:<10} ({e['type']}) = {e['expr_raw']!r}")
-        log(f"       descr: {e.get('descr') or spec_descr}")
-        if e["deps"]:
-            log("       deps:")
-            for d in e["deps"]:
-                dd = trace.declared_descr.get(d, "(unresolved)")
-                log(f"         - {d}: {dd}")
-    log("")
-
-    log("assembly order (reversed):")
-    if not trace.assembly_order:
-        log("  (empty)")
-    for i, e in enumerate(trace.assembly_order, 1):
-        log(f"  {i}. {e['name']:<10} ({e['type']}) = {e['expr']}")
-        log(f"       descr: {e.get('descr') or spec_descr}")
-        if e["deps"]:
-            log("       deps:")
-            for d in e["deps"]:
-                dd = trace.declared_descr.get(d, "(unresolved)")
-                log(f"         - {d}: {dd}")
-    log("")
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +175,7 @@ def run_one(llm: Llama, rung_n: int, args: argparse.Namespace) -> RungResult:
                           stage="resolve",
                           message="resolve failed (see log above)")
 
-    _render_graph(trace, spec["descr"])
+    render_graph(trace)
     log(f"resolve time: {resolve_elapsed:.2f}s")
     log("")
 
