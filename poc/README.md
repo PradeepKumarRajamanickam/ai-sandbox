@@ -15,15 +15,12 @@ toolbox enter ai-assistant
 
 GPU access is the container's `/dev/dri` (Intel Iris Xe on this machine). `llama.cpp` picks it up through Vulkan; no extra device flag is required.
 
-## 2. Compiler and Vulkan packages
+## 2. Vulkan runtime
 
-`llama-cpp-python` is built from source so GGML links against Vulkan. Install the build dependencies once:
+Both install paths below need the Vulkan loader and the Mesa driver inside the container. The iGPU is already exposed as `/dev/dri`.
 
 ```bash
-sudo dnf install -y \
-    gcc gcc-c++ make cmake \
-    mesa-vulkan-drivers vulkan-loader-devel vulkan-devel \
-    glslc glslang spirv-headers-devel spirv-tools-devel
+sudo dnf install -y vulkan-loader mesa-vulkan-drivers
 ```
 
 ## 3. Python 3.12 virtualenv
@@ -41,17 +38,37 @@ source .venv/bin/activate
 
 `.venv` stays at the project root. This POC and the chat TUI in the parent tree both use it.
 
-## 4. Build llama-cpp-python with Vulkan
+## 4. Install llama-cpp-python
 
-From the project root, with `.venv` already activated (the script activates it again if you forget):
+PyPI publishes this package as a source tarball, so a plain `uv pip install llama-cpp-python` compiles it. Prebuilt wheels, including a Vulkan build for Linux, live on a separate index.
+
+### Prebuilt Vulkan wheel
+
+From the project root, with `.venv` activated:
 
 ```bash
+uv pip install llama-cpp-python \
+  --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan
+```
+
+The wheel is `py3-none` manylinux, so it installs on the Python 3.12 venv with no compiler. A CPU-only index exists at `https://abetlen.github.io/llama-cpp-python/whl/cpu`; this POC offloads every layer by default (`--n-gpu-layers -1`), so use the Vulkan index.
+
+### Build from source
+
+Use this when you need a local Vulkan build instead of the wheel. Install the compiler toolchain once, then run the repo script from the project root (it activates `.venv` again if needed):
+
+```bash
+sudo dnf install -y \
+    gcc gcc-c++ make cmake \
+    vulkan-loader-devel vulkan-devel \
+    glslc glslang spirv-headers-devel spirv-tools-devel
+
 ./build_llama_cpp_python_with_vulken.sh
 ```
 
 The script installs `scikit-build-core` and `pathspec`, then force-reinstalls `llama-cpp-python` with `CMAKE_ARGS="-DGGML_VULKAN=on"`. On success it prints `Vulkan Active: True`.
 
-A manual check from the same venv:
+### Check GPU offload
 
 ```bash
 python -c "from llama_cpp import llama_cpp; print(llama_cpp.llama_supports_gpu_offload())"
